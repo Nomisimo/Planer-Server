@@ -82,7 +82,7 @@ test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, 
       { id: "kaputt", type: "card", q: "ohne Lösung" },
     ];
     const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: basis }, admin);
-    assert.deepEqual(imp.body, { neu: 2, aktualisiert: 0, unveraendert: 0, fremd: [], fehlerhaft: ["kaputt"] });
+    assert.deepEqual(imp.body, { neu: 2, aktualisiert: 0, grafik: 0, unveraendert: 0, fremd: [], fehlerhaft: ["kaputt"] });
     assert.equal((await u.post("/api/lernen/aufgaben/import", { aufgaben: basis }, admin)).body.unveraendert, 2);
 
     // Lea lädt eigene Aufgaben hoch und darf sie später neu hochladen, aber nicht die des Admins
@@ -101,6 +101,17 @@ test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, 
     assert.deepEqual(kor.body.ergebnis, { wert: 7.25, einheit: "A" });
     // Tippfehler ohne Zurücksetzen: Version bleibt
     assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { erkl: "Ohmsches Gesetz." }, zuruecksetzen: false }, admin, "PUT")).body.version, 2);
+    // Nur die Grafik geändert: keine Korrektur, Version bleibt, auch beim Import
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>{{U}} V</text></svg>';
+    const g = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { bild: svg } }, admin, "PUT");
+    assert.equal(g.body.version, 2);
+    assert.equal(g.body.bild, svg);
+    const gi = await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ ...basis[0], a: "U = R · I", erkl: "Ohmsches Gesetz.", bild: svg.replace("V", "Volt") }] }, admin);
+    assert.equal(gi.body.grafik, 1);
+    // Dynamische Felder werden gespeichert und zählen als Inhalt
+    const d = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { variablen: { U: { werte: [12, 24] } }, berechnet: { I: { formel: "U / 4" } } } }, admin, "PUT");
+    assert.equal(d.body.version, 3);
+    assert.deepEqual(d.body.variablen, { U: { werte: [12, 24] } });
 
     const neu = await u.post("/api/lernen/aufgaben", { aufgabe: { type: "card", lf: "lf1", topic: "Rigging", q: "WLL?", a: "Working Load Limit" } }, ben);
     assert.equal(neu.status, 201);
@@ -112,11 +123,11 @@ test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, 
     assert.equal(liste.aufgaben.find((a) => a.id === "m001").verborgen, true);
     const s1 = liste.aufgaben.find((a) => a.id === "lea.s1");
     assert.deepEqual([s1.a, s1.version, s1.autor, s1.agent, s1.kontext], ["260 kg", 2, "Lea", "ChatGPT", "Szenario: Traverse 8 m"]);
-    assert.deepEqual(liste.korrekturen.map((k) => [k.id, k.version, k.notiz]), [["lea.s1", 2, "Neue Fassung aus Import-Datei"], ["b001", 2, "Formel vollständig"]]);
+    assert.deepEqual(liste.korrekturen.map((k) => [k.id, k.version, k.notiz]), [["lea.s1", 2, "Neue Fassung aus Import-Datei"], ["b001", 2, "Formel vollständig"], ["b001", 3, ""]]);
 
     assert.equal((await u.post("/api/lernen/aufgaben", { aufgabe: { type: "mc", q: "x", a: "y", options: ["y"] } }, admin)).status, 400);
     await u.neustart();
-    assert.equal((await u.req("/api/lernen/aufgaben", { token: lea })).body.aufgaben.find((a) => a.id === "b001").version, 2);
+    assert.equal((await u.req("/api/lernen/aufgaben", { token: lea })).body.aufgaben.find((a) => a.id === "b001").version, 3);
   } finally { await u.ende(); }
 });
 
