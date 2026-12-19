@@ -45,7 +45,7 @@ const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "kontext", "quelle", "check", "ergebnis", "autor", "agent", "src", "stateId"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
@@ -150,7 +150,10 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     return aufgabenListe().find((a) => a.id === id);
   };
   const darfAendern = (k, a) => k.rolle === "admin" || a.vonId === k.id;
-  const gleich = (a, b) => FELDER.every((f) => JSON.stringify(a[f]) === JSON.stringify(b[f]));
+  const gleich = (a, b, felder = FELDER) => felder.every((f) => JSON.stringify(a[f]) === JSON.stringify(b[f]));
+  // Nur die Grafik geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
+  const GRAFIK = ["bild", "diagram", "dd"];
+  const nurGrafik = (a, b) => gleich(a, b, FELDER.filter((f) => !GRAFIK.includes(f)));
   const logKorrektur = (a, notiz, k) => {
     bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
     if (bank.korrekturen.length > MAX_KORREKTUREN) bank.korrekturen = bank.korrekturen.slice(-MAX_KORREKTUREN);
@@ -170,10 +173,11 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     if (!darfAendern(k, alt)) throw fehler(403, "Nur Admins und wer die Aufgabe hochgeladen hat, dürfen sie ändern");
     const a = saubereAufgabe({ ...alt, ...aufgabe });
     bank.stand++;
-    const neu = { ...alt, ...a, version: zuruecksetzen ? alt.version + 1 : alt.version, geaendert: new Date().toISOString(), geaendertVon: k.name };
+    const inhaltlich = zuruecksetzen && !nurGrafik(alt, a);
+    const neu = { ...alt, ...a, version: inhaltlich ? alt.version + 1 : alt.version, geaendert: new Date().toISOString(), geaendertVon: k.name };
     for (const f of FELDER) if (a[f] === undefined) delete neu[f];
     bank.aufgaben[id] = neu;
-    if (zuruecksetzen) logKorrektur(neu, notiz, k);
+    if (inhaltlich) logKorrektur(neu, notiz, k);
     sichereBank();
     return neu;
   };
@@ -192,7 +196,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   const importieren = (liste, k) => {
     if (!Array.isArray(liste)) throw fehler(400, "aufgaben muss eine Liste sein");
     if (liste.length > 5000) throw fehler(413, "Höchstens 5000 Aufgaben je Import");
-    const out = { neu: 0, aktualisiert: 0, unveraendert: 0, fremd: [], fehlerhaft: [] };
+    const out = { neu: 0, aktualisiert: 0, grafik: 0, unveraendert: 0, fremd: [], fehlerhaft: [] };
     for (const roh of liste) {
       if (!roh || typeof roh.id !== "string" || !ID.test(roh.id)) { out.fehlerhaft.push(roh && roh.id); continue; }
       let a;
@@ -203,7 +207,12 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         out.neu++;
       } else if (!darfAendern(k, alt)) out.fremd.push(roh.id);
       else if (gleich(alt, a)) out.unveraendert++;
-      else {
+      else if (nurGrafik(alt, a)) {
+        const neu = { ...alt, geaendert: new Date().toISOString(), geaendertVon: k.name };
+        for (const f of GRAFIK) { if (a[f] === undefined) delete neu[f]; else neu[f] = a[f]; }
+        bank.aufgaben[roh.id] = neu;
+        out.grafik++;
+      } else {
         const neu = { ...alt, version: alt.version + 1, geaendert: new Date().toISOString(), geaendertVon: k.name };
         for (const f of FELDER) { if (a[f] === undefined) delete neu[f]; else neu[f] = a[f]; }
         bank.aufgaben[roh.id] = neu;
@@ -211,7 +220,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         out.aktualisiert++;
       }
     }
-    if (out.neu || out.aktualisiert) { bank.stand++; sichereBank(); }
+    if (out.neu || out.aktualisiert || out.grafik) { bank.stand++; sichereBank(); }
     return out;
   };
 
