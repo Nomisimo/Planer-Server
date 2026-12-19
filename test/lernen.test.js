@@ -195,3 +195,34 @@ test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", as
     assert.match(r.body, /Prüfungsplaner/);
   } finally { await u.ende(); }
 });
+
+test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten, Korrektur setzt zurück", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/aufgaben/import", { aufgaben: [
+      { id: "k1", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "M = ?", a: "F · a", niveau: 3, varianten: [{ q: "Wie rechnet man das Moment?" }] },
+      { id: "k2", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "Einheit?", a: "Nm" },
+    ] }, admin);
+    const leicht = Array.from({ length: 6 }, () => ({ aufgabe: "k2", q: 1, sek: 8, elo: 1000, start: 900 }));
+    const schwer = Array.from({ length: 6 }, (_, i) => ({ aufgabe: "k1", q: i ? 0 : 0.85, sek: 40, elo: 1000, start: 1100 }));
+    const r = await u.post("/api/lernen/kalibrierung", { antworten: [...leicht, ...schwer, { aufgabe: "gibtsnicht", q: 1, elo: 1000 }, { aufgabe: "k1", q: 7, elo: 1000 }] }, admin);
+    assert.deepEqual(r.body, { ok: true, uebernommen: 12 });
+    const a = Object.fromEntries((await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.map((x) => [x.id, x]));
+    assert.ok(a.k2.schwierigkeit < 900 && a.k1.schwierigkeit > 1100, `${a.k2.schwierigkeit} / ${a.k1.schwierigkeit}`);
+    assert.equal(a.k2.zielzeit, 8);
+    assert.equal(a.k2.antworten, 6);
+    assert.equal(a.k1.niveau, 3);
+    assert.equal(a.k1.varianten[0].q, "Wie rechnet man das Moment?");
+    assert.equal((await u.post("/api/lernen/kalibrierung", { antworten: "x" }, admin)).status, 400);
+    assert.equal((await u.post("/api/lernen/kalibrierung", { antworten: [] })).status, 401);
+    // Datei enthält keine Konten
+    await new Promise((ok) => setTimeout(ok, 2200));
+    const roh = fs.readFileSync(path.join(u.dataDir, "lernen", "kalibrierung.json"), "utf8");
+    assert.ok(!roh.includes("Momo") && !/"k[0-9a-f]{12}"/.test(roh));
+    // Inhaltliche Korrektur: Messung beginnt neu
+    await u.post("/api/lernen/aufgaben/k2", { aufgabe: { a: "Newtonmeter (Nm)" } }, admin, "PUT");
+    const b = (await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.find((x) => x.id === "k2");
+    assert.equal(b.schwierigkeit, undefined);
+  } finally { await u.ende(); }
+});
