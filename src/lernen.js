@@ -45,7 +45,7 @@ const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "kontext", "quelle", "check", "autor", "agent", "src", "stateId"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "kontext", "quelle", "check", "ergebnis", "autor", "agent", "src", "stateId"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
@@ -301,18 +301,28 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     if (r[0] === "meldungen") {
       if (r.length === 1 && m === "POST") {
         const b = (await lesen(req)) || {};
-        if (typeof b.aufgabe !== "string" || !String(b.text || "").trim()) throw fehler(400, "Aufgabe und Text sind Pflicht");
-        const e = { id: neueId("m"), aufgabe: b.aufgabe, q: String(b.q || "").slice(0, 300), text: String(b.text).slice(0, 1000), von: k.name, zeit: new Date().toISOString(), erledigt: false };
+        if (typeof b.aufgabe !== "string" || (!String(b.text || "").trim() && !b.vorschlag)) throw fehler(400, "Aufgabe und Text oder Vorschlag sind Pflicht");
+        // Vorschlag: korrigierte Fassung, die ein Admin mit einem Klick übernehmen kann
+        let vorschlag;
+        if (b.vorschlag && typeof b.vorschlag === "object") {
+          const v = b.vorschlag;
+          vorschlag = {};
+          for (const f of ["q", "a", "erkl", "quelle"]) if (typeof v[f] === "string" && v[f].trim()) vorschlag[f] = v[f].trim().slice(0, 4000);
+          if (Array.isArray(v.options)) vorschlag.options = v.options.map((o) => String(o).slice(0, 500)).slice(0, 6);
+          if (!Object.keys(vorschlag).length) vorschlag = undefined;
+        }
+        const t = bank.aufgaben[b.aufgabe];
+        const e = { id: neueId("m"), aufgabe: b.aufgabe, version: t ? t.version : undefined, q: String(b.q || "").slice(0, 300), text: String(b.text).slice(0, 1000), ...(vorschlag ? { vorschlag } : {}), von: k.name, zeit: new Date().toISOString(), erledigt: false };
         meldungen.push(e);
         if (meldungen.length > 2000) meldungen = meldungen.slice(-2000);
         sichereMeldungen();
         return json(res, 201, e), true;
       }
-      admin(k);
-      if (r.length === 1 && m === "GET") return json(res, 200, meldungen), true;
+      if (r.length === 1 && m === "GET") return json(res, 200, meldungen.filter((x) => k.rolle === "admin" || (bank.aufgaben[x.aufgabe] && bank.aufgaben[x.aufgabe].vonId === k.id))), true;
       if (r.length === 2 && m === "PUT") {
         const e = meldungen.find((x) => x.id === r[1]);
         if (!e) throw fehler(404, "Meldung nicht gefunden");
+        if (k.rolle !== "admin" && !(bank.aufgaben[e.aufgabe] && bank.aufgaben[e.aufgabe].vonId === k.id)) throw fehler(403, "Nur für Admins und wer die Aufgabe hochgeladen hat");
         e.erledigt = !!((await lesen(req)) || {}).erledigt;
         sichereMeldungen();
         return json(res, 200, e), true;

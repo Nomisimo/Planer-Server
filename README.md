@@ -60,7 +60,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...] }` neue anlegen, eigene aktualisieren |
 | `POST /api/lernen/aufgaben`, `PUT …/:id`, `DELETE …/:id`, `POST …/:id/wiederherstellen` | anlegen, korrigieren (`{ aufgabe, notiz, zuruecksetzen }`), verbergen (Admin oder wer hochgeladen hat) |
 | `GET/POST /api/lernen/fortschritt` | eigener Lernstand; POST `{ aenderungen: [{ liste, id, wert\|null }], settings? }` |
-| `POST /api/lernen/meldungen`, Admin: `GET`, `PUT …/:id` | „Stimmt nicht“-Meldungen |
+| `POST /api/lernen/meldungen` | „Stimmt nicht“: `{ aufgabe, text, vorschlag?: { q, a, options, erkl, quelle } }` |
+| `GET /api/lernen/meldungen`, `PUT …/:id` | Admins alle, sonst die zu eigenen Aufgaben; `{ erledigt }` |
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
 
