@@ -13,7 +13,12 @@
 // Stromplaner-kompatibel (bisheriger Sync-Server, unverändert nutzbar):
 // GET/PUT/DELETE /api/plans[/:id]
 //
-// Zugriff: optional AUTH_TOKEN für alles außer /health (Authorization: Bearer …, im WS-hello als token).
+// Prüfungsplaner (Lern-App), siehe lernen.js:
+// GET /lernen                             Web-App
+// /api/lernen/...                         Konten, Aufgaben, Lernstand, Meldungen
+//
+// Zugriff: optional AUTH_TOKEN für alles außer /health und /lernen (Authorization: Bearer …, im WS-hello als token).
+// Die Lern-App hat eigene Konten mit eigenem Token.
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,12 +26,14 @@ import { WebSocketServer } from "ws";
 import { Hub, PROTO } from "./hub.js";
 import { Store } from "./store.js";
 import { APPS } from "./apps/index.js";
+import { erstelleLernen } from "./lernen.js";
 
 const MAX_BODY = 20 * 1024 * 1024;
 
-export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", host, leerBeendbarMs } = {}) => {
+export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", host, leerBeendbarMs, lernen: lernOpts = {} } = {}) => {
   const store = new Store(dataDir);
   const hub = new Hub({ store, authToken, ...(leerBeendbarMs !== undefined ? { leerBeendbarMs } : {}) });
+  const lernen = erstelleLernen({ dataDir, ...lernOpts });
   const plansDir = path.join(dataDir, "stromplaner", "plans");
   fs.mkdirSync(plansDir, { recursive: true });
   const planFile = (id) => path.join(plansDir, `${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
@@ -53,6 +60,7 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
     const p = url.pathname.split("/").filter(Boolean);
     try {
       if (url.pathname === "/health") return json(res, 200, { ok: true, proto: PROTO, apps: Object.keys(APPS) });
+      if (await lernen.behandle(req, res, url, p, { json, lesen, ip: ipOf(req) })) return;
       if (!hub.pruefeToken(bearer(req))) return json(res, 401, { error: "Unauthorized" });
 
       if (url.pathname === "/api/apps") return json(res, 200, Object.values(APPS).map((a) => ({ id: a.id, name: a.name })));
@@ -119,7 +127,8 @@ if (process.argv[1] && /server\.(js|mjs|cjs)$/.test(process.argv[1]) && !process
   const port = +(process.env.PORT || 3001);
   const dataDir = process.env.DATA_DIR || "./data";
   const leer = parseFloat(process.env.LEER_BEENDBAR_STUNDEN);
-  starteServer({ port, dataDir, authToken: process.env.AUTH_TOKEN || "", ...(leer >= 0 ? { leerBeendbarMs: leer * 3600_000 } : {}) }).then(({ stop }) => {
+  const lernen = { adminName: process.env.LERN_ADMIN_NAME || "", adminPasswort: process.env.LERN_ADMIN_PASSWORT || "" };
+  starteServer({ port, dataDir, authToken: process.env.AUTH_TOKEN || "", lernen, ...(leer >= 0 ? { leerBeendbarMs: leer * 3600_000 } : {}) }).then(({ stop }) => {
     console.log(`Planer-Server läuft auf Port ${port}, Daten in ${dataDir}${process.env.AUTH_TOKEN ? ", Token aktiv" : ""}`);
     const ende = () => stop().then(() => process.exit(0));
     process.on("SIGTERM", ende);

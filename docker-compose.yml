@@ -8,4 +8,7 @@ services:
     environment:
       - PORT=3001
       # - AUTH_TOKEN=dein-geheimer-token
+      # Prüfungsplaner (Lern-App): erster Admin, nur beim allerersten Start ohne Konten
+      # - LERN_ADMIN_NAME=Momo
+      # - LERN_ADMIN_PASSWORT=bitte-aendern
     restart: unless-stopped

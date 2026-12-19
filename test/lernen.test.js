@@ -1,0 +1,161 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { starteServer } from "../src/server.js";
+
+const umgebung = async (lernen = {}, opts = {}) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lernen-"));
+  const start = () => starteServer({ port: 0, dataDir, host: "127.0.0.1", lernen: { adminName: "Momo", adminPasswort: "geheim-123", ...lernen }, ...opts });
+  let srv = await start();
+  const req = async (p, { token, ...init } = {}) => {
+    const r = await fetch(`http://127.0.0.1:${srv.port}${p}`, { ...init, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+    const text = await r.text();
+    let body; try { body = JSON.parse(text); } catch { body = text; }
+    return { status: r.status, body };
+  };
+  const post = (p, body, token, method = "POST") => req(p, { method, body: JSON.stringify(body), token });
+  const anmelden = async (name, passwort) => (await post("/api/lernen/anmelden", { name, passwort })).body.token;
+  const neustart = async () => { await srv.stop(); srv = await start(); };
+  return { req, post, anmelden, neustart, dataDir, ende: () => srv.stop() };
+};
+
+test("Konten: Admin aus Umgebung, nur Admin legt an, falsches Passwort und Fremdzugriff scheitern", async () => {
+  const u = await umgebung({}, { authToken: "lan-token" });
+  try {
+    assert.equal((await u.post("/api/lernen/anmelden", { name: "Momo", passwort: "falsch-123" })).status, 401);
+    const admin = await u.anmelden("momo", "geheim-123");
+    assert.ok(admin);
+    assert.equal((await u.req("/api/lernen/ich", { token: admin })).body.konto.rolle, "admin");
+    assert.equal((await u.req("/api/lernen/ich")).status, 401);
+
+    const k = await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    assert.equal(k.status, 201);
+    assert.equal(k.body.hash, undefined);
+    assert.equal((await u.post("/api/lernen/konten", { name: "lea", passwort: "lernen-123" }, admin)).status, 409);
+    assert.equal((await u.post("/api/lernen/konten", { name: "Kurz", passwort: "123" }, admin)).status, 400);
+
+    const lea = await u.anmelden("Lea", "lernen-123");
+    assert.equal((await u.req("/api/lernen/konten", { token: lea })).status, 403);
+    assert.equal((await u.post("/api/lernen/konten", { name: "X1", passwort: "abcdefgh" }, lea)).status, 403);
+
+    // Passwort neu setzen meldet bestehende Sitzungen ab
+    await u.post(`/api/lernen/konten/${k.body.id}`, { passwort: "neu-neu-123" }, admin, "PUT");
+    assert.equal((await u.req("/api/lernen/ich", { token: lea })).status, 401);
+    assert.ok(await u.anmelden("Lea", "neu-neu-123"));
+
+    // AUTH_TOKEN schützt weiter die übrigen Wege
+    assert.equal((await u.req("/api/apps")).status, 401);
+
+    // Der letzte Admin bleibt Admin, das eigene Konto bleibt bestehen
+    const ich = (await u.req("/api/lernen/ich", { token: admin })).body.konto;
+    assert.equal((await u.post(`/api/lernen/konten/${ich.id}`, { rolle: "lernen" }, admin, "PUT")).status, 409);
+    assert.equal((await u.req(`/api/lernen/konten/${ich.id}`, { method: "DELETE", token: admin })).status, 409);
+
+    // Nach Neustart gilt das Token weiter
+    await u.neustart();
+    assert.equal((await u.req("/api/lernen/ich", { token: admin })).status, 200);
+  } finally { await u.ende(); }
+});
+
+test("Zu viele Fehlversuche sperren die IP für 15 Minuten", async () => {
+  const u = await umgebung();
+  try {
+    for (let i = 0; i < 10; i++) await u.post("/api/lernen/anmelden", { name: "Momo", passwort: "falsch-" + i });
+    assert.equal((await u.post("/api/lernen/anmelden", { name: "Momo", passwort: "geheim-123" })).status, 429);
+  } finally { await u.ende(); }
+});
+
+test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, fremde Aufgaben bleiben geschützt", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    await u.post("/api/lernen/konten", { name: "Ben", passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+    const ben = await u.anmelden("Ben", "lernen-123");
+
+    const basis = [
+      { id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I", erkl: "Ohmsches Gesetz", autor: "Grundbestand", agent: "Claude" },
+      { id: "m001", type: "mc", lf: "lf8", topic: "Ohm", q: "Einheit von R?", a: "Ohm", options: ["Ohm", "Volt", "Watt"] },
+      { id: "kaputt", type: "card", q: "ohne Lösung" },
+    ];
+    const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: basis }, admin);
+    assert.deepEqual(imp.body, { neu: 2, aktualisiert: 0, unveraendert: 0, fremd: [], fehlerhaft: ["kaputt"] });
+    assert.equal((await u.post("/api/lernen/aufgaben/import", { aufgaben: basis }, admin)).body.unveraendert, 2);
+
+    // Lea lädt eigene Aufgaben hoch und darf sie später neu hochladen, aber nicht die des Admins
+    const leas = [{ id: "lea.s1", type: "open", lf: "lf1", topic: "Rigging", kontext: "Szenario: Traverse 8 m", q: "Welche Last?", a: "250 kg", autor: "Lea", agent: "ChatGPT" }];
+    assert.equal((await u.post("/api/lernen/aufgaben/import", { aufgaben: leas }, lea)).body.neu, 1);
+    const zweite = await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ ...leas[0], a: "260 kg" }, { ...basis[0], a: "falsch" }] }, lea);
+    assert.equal(zweite.body.aktualisiert, 1);
+    assert.deepEqual(zweite.body.fremd, ["b001"]);
+    assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "x" } }, lea, "PUT")).status, 403);
+    assert.equal((await u.req("/api/lernen/aufgaben/lea.s1", { method: "DELETE", token: ben })).status, 403);
+
+    const vorher = (await u.req("/api/lernen/stand", { token: lea })).body.aufgaben;
+    const kor = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "U = R · I" }, notiz: "Formel vollständig" }, admin, "PUT");
+    assert.equal(kor.body.version, 2);
+    assert.equal(kor.body.erkl, "Ohmsches Gesetz");
+    // Tippfehler ohne Zurücksetzen: Version bleibt
+    assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { erkl: "Ohmsches Gesetz." }, zuruecksetzen: false }, admin, "PUT")).body.version, 2);
+
+    const neu = await u.post("/api/lernen/aufgaben", { aufgabe: { type: "card", lf: "lf1", topic: "Rigging", q: "WLL?", a: "Working Load Limit" } }, ben);
+    assert.equal(neu.status, 201);
+    await u.req("/api/lernen/aufgaben/m001", { method: "DELETE", token: admin });
+
+    const liste = (await u.req("/api/lernen/aufgaben", { token: lea })).body;
+    assert.ok(liste.stand > vorher);
+    assert.equal(liste.aufgaben.length, 4);
+    assert.equal(liste.aufgaben.find((a) => a.id === "m001").verborgen, true);
+    const s1 = liste.aufgaben.find((a) => a.id === "lea.s1");
+    assert.deepEqual([s1.a, s1.version, s1.autor, s1.agent, s1.kontext], ["260 kg", 2, "Lea", "ChatGPT", "Szenario: Traverse 8 m"]);
+    assert.deepEqual(liste.korrekturen.map((k) => [k.id, k.version, k.notiz]), [["lea.s1", 2, "Neue Fassung aus Import-Datei"], ["b001", 2, "Formel vollständig"]]);
+
+    assert.equal((await u.post("/api/lernen/aufgaben", { aufgabe: { type: "mc", q: "x", a: "y", options: ["y"] } }, admin)).status, 400);
+    await u.neustart();
+    assert.equal((await u.req("/api/lernen/aufgaben", { token: lea })).body.aufgaben.find((a) => a.id === "b001").version, 2);
+  } finally { await u.ende(); }
+});
+
+test("Lernstand ist je Konto getrennt und übersteht Neustart; Meldungen gehen an Admins", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+
+    const r = await u.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "state", id: "b001", wert: { reps: 1, due: "2027-01-01" } }, { liste: "days", id: "2026-12-19", wert: { n: 5 } }], settings: { examDay: "2027-05-11" } }, lea);
+    assert.equal(r.body.rev, 1);
+    await u.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "days", id: "2026-12-19", wert: null }] }, lea);
+    assert.equal((await u.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "fremd", id: "x", wert: {} }] }, lea)).status, 400);
+
+    await u.neustart();
+    const f = (await u.req("/api/lernen/fortschritt", { token: lea })).body;
+    assert.equal(f.rev, 2);
+    assert.deepEqual(f.lists.state.b001, { reps: 1, due: "2027-01-01", id: "b001" });
+    assert.deepEqual(f.lists.days, {});
+    assert.equal(f.settings.examDay, "2027-05-11");
+    assert.deepEqual((await u.req("/api/lernen/fortschritt", { token: admin })).body.lists.state, {});
+
+    assert.equal((await u.post("/api/lernen/meldungen", { aufgabe: "b001", q: "U = ?", text: "Einheit fehlt" }, lea)).status, 201);
+    assert.equal((await u.req("/api/lernen/meldungen", { token: lea })).status, 403);
+    const m = (await u.req("/api/lernen/meldungen", { token: admin })).body;
+    assert.equal(m[0].von, "Lea");
+    assert.equal((await u.post(`/api/lernen/meldungen/${m[0].id}`, { erledigt: true }, admin, "PUT")).body.erledigt, true);
+  } finally { await u.ende(); }
+});
+
+test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", async () => {
+  const u = await umgebung({}, { authToken: "lan-token" });
+  try {
+    assert.equal((await u.req("/lernen")).status, 404);
+    const t = await u.anmelden("Momo", "geheim-123");
+    assert.equal((await u.post("/api/lernen/app", { html: "kein html" }, t, "PUT")).status, 400);
+    assert.equal((await u.post("/api/lernen/app", { html: "<!DOCTYPE html><title>Prüfungsplaner</title>" }, t, "PUT")).status, 200);
+    const r = await u.req("/lernen");
+    assert.equal(r.status, 200);
+    assert.match(r.body, /Prüfungsplaner/);
+  } finally { await u.ende(); }
+});

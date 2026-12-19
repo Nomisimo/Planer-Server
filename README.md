@@ -20,6 +20,8 @@ Der Server lauscht auf Port **3001** (wie der bisherige Stromplaner-Sync-Server)
 | `LEER_BEENDBAR_STUNDEN` | 72 | So lange ohne Teilnehmer, dann lässt sich eine Sitzung in der App von außen beenden (ohne Beitritt) |
 | `AUTH_TOKEN` | leer | Wenn gesetzt, gilt er für alle Anfragen (`Authorization: Bearer …`) und im WebSocket-`hello` |
 
+| `LERN_ADMIN_NAME`, `LERN_ADMIN_PASSWORT` | leer | Prüfungsplaner: legt beim Start den ersten Admin an, solange es noch kein Konto gibt |
+
 Ohne TLS gedacht für das eigene LAN. Aus dem Internet erreichbar nur hinter einem Reverse-Proxy mit HTTPS (dann `wss://`).
 
 ## Schnittstellen
@@ -34,6 +36,31 @@ Ohne TLS gedacht für das eigene LAN. Aus dem Internet erreichbar nur hinter ein
 | `DELETE /api/sessions/:id` | Sitzung von außen beenden, nur nach `LEER_BEENDBAR_STUNDEN` ohne Teilnehmer (Header `X-Session-Code`) |
 | `WS /ws` | Echtzeit-Protokoll, siehe [docs/STROMPLANER.md](docs/STROMPLANER.md#5-websocket-protokoll) und `src/hub.js` |
 | `GET/PUT/DELETE /api/plans[/:id]` | bisheriger Stromplaner-Sync, unverändert kompatibel |
+
+## Prüfungsplaner (Lern-App)
+
+Der Server hält für den [Prüfungsplaner](https://github.com/Nomisimo/Klausurplaner-) die Konten, alle Aufgaben und den Lernstand jeder Person. Web-App (Handy, Browser) und PC-App (Electron) melden sich mit Name und Passwort an und sehen dieselben Daten. Code: `src/lernen.js`.
+
+- **Konten** legt nur ein Admin an (in der App unter „Verwaltung“). Den ersten Admin legt der Server aus `LERN_ADMIN_NAME`/`LERN_ADMIN_PASSWORT` an. Passwörter liegen mit scrypt gehasht, Tokens nur als SHA-256. Nach 10 Fehlversuchen ist eine IP 15 Minuten gesperrt.
+- **Aufgaben** liegen zentral in `DATA_DIR/lernen/aufgaben.json`. Neue Aufgaben kommen als Import-Datei im Format aus [`docs/AUFGABEN-FORMAT.md`](https://github.com/Nomisimo/Klausurplaner-/blob/main/docs/AUFGABEN-FORMAT.md) des Klausurplaners; jede Person schreibt sie mit ihrem eigenen Agenten (Claude, ChatGPT …) und lädt sie in der App hoch. Autor und Agent stehen an jeder Aufgabe; jede Person wählt in der App, wessen Aufgaben sie nutzt. Ändern dürfen Admins und wer die Aufgabe hochgeladen hat.
+- **Korrektur**: Die Version der Aufgabe steigt und sie kommt ins Korrektur-Log; die Apps setzen den Lernstand dieser Aufgabe auf 0 und zeigen einen kurzen Hinweis. Lädt jemand seine Datei neu hoch, gelten geänderte Aufgaben ebenfalls als korrigiert. Tippfehler lassen sich ohne Zurücksetzen speichern.
+- **Lernstand** je Konto in `DATA_DIR/lernen/fortschritt/<konto>.json` (Fälligkeiten, eigene Karten, Lektionen, Material, Tage, Einstellungen).
+- **Web-App** unter `GET /lernen`. Ein Admin lädt die aktuelle Version in der App unter „Verwaltung“ hoch, oder die gebaute `pruefungsplaner.html` als `DATA_DIR/lernen/app.html` ablegen.
+
+Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Klartext durchs Netz. `/lernen` und `/api/lernen/*` prüfen statt `AUTH_TOKEN` die eigenen Konten.
+
+| Weg | Zweck |
+|---|---|
+| `POST /api/lernen/anmelden` | `{ name, passwort }` → `{ token, konto }` |
+| `GET /api/lernen/ich`, `POST /api/lernen/abmelden`, `POST /api/lernen/passwort` | eigenes Konto |
+| `GET /api/lernen/stand` | Zähler für Aufgaben und eigenen Lernstand (zum Abfragen auf Änderungen) |
+| `GET /api/lernen/aufgaben` | alle Aufgaben mit Version, Korrektur-Log |
+| `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...] }` neue anlegen, eigene aktualisieren |
+| `POST /api/lernen/aufgaben`, `PUT …/:id`, `DELETE …/:id`, `POST …/:id/wiederherstellen` | anlegen, korrigieren (`{ aufgabe, notiz, zuruecksetzen }`), verbergen (Admin oder wer hochgeladen hat) |
+| `GET/POST /api/lernen/fortschritt` | eigener Lernstand; POST `{ aenderungen: [{ liste, id, wert\|null }], settings? }` |
+| `POST /api/lernen/meldungen`, Admin: `GET`, `PUT …/:id` | „Stimmt nicht“-Meldungen |
+| `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
+| `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
 
 ## Einbinden in eine App
 
