@@ -22,7 +22,7 @@ export class Store {
     const out = [];
     for (const app of fs.readdirSync(this.dir)) {
       const appDir = path.join(this.dir, app);
-      if (!fs.statSync(appDir).isDirectory() || app === "plans") continue;
+      if (!fs.statSync(appDir).isDirectory() || app === "plans" || app === "lernen") continue;
       for (const id of fs.readdirSync(appDir)) {
         try { out.push(this.lade(app, id, apply)); }
         catch (e) { console.error(`Sitzung ${app}/${id} nicht lesbar: ${e.message}`); }

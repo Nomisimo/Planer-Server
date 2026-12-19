@@ -1,0 +1,371 @@
+// Prüfungsplaner (Lern-App): Konten, zentrale Aufgaben mit Versionen, Lernstand je Person
+// und Auslieferung der Web-App. Neue Aufgaben kommen als Import-Dateien (Format im Klausurplaner-Repo,
+// docs/AUFGABEN-FORMAT.md), die die App in Aufgaben umwandelt und hochlädt.
+//
+// Ablage <DATA_DIR>/lernen/
+//   konten.json            [{ id, name, rolle: "admin"|"lernen", salt, hash, erstellt }]
+//   tokens.json            { sha256(token): { konto, bis } }
+//   aufgaben.json          { stand, aufgaben: { id: { id, version, geaendert, verborgen?, ...Inhalt } }, korrekturen: [...] }
+//   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
+//   meldungen.json         [{ id, aufgabe, text, von, zeit, erledigt }]
+//   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
+//   app.html               die Web-App (GET /lernen)
+//
+// Anmeldung: POST /api/lernen/anmelden → Token, danach Authorization: Bearer <token>.
+// Konten legt nur ein Admin an. Den ersten Admin legt der Server beim Start aus
+// LERN_ADMIN_NAME und LERN_ADMIN_PASSWORT an, solange es noch kein Konto gibt.
+//
+// Jede Person darf Aufgaben hochladen. Ändern und verbergen dürfen Admins und wer sie hochgeladen hat.
+// Korrektur einer Aufgabe: Version steigt und ein Eintrag kommt ins Korrektur-Log.
+// Die App setzt den Lernstand dieser Aufgabe auf 0 und zeigt einen Hinweis.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+
+export const LISTEN = ["state", "cards", "lessons", "materials", "days"];
+const TOKEN_TAGE = 90;
+const MAX_FORTSCHRITT = 15 * 1024 * 1024;
+const MAX_KORREKTUREN = 1000;
+const FEHLVERSUCHE = 10; // je IP in 15 Minuten
+
+const atomar = (file, text) => {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+};
+const lies = (file, leer) => {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return leer; }
+};
+const fehler = (status, text) => Object.assign(new Error(text), { status });
+const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const neueId = (p) => p + crypto.randomBytes(6).toString("hex");
+const hashe = (passwort, salt) => crypto.scryptSync(String(passwort), salt, 64).toString("hex");
+const nameOk = (n) => typeof n === "string" && /^[\p{L}\p{N}._ -]{2,40}$/u.test(n.trim());
+const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 200;
+const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
+
+// Nur diese Felder einer Aufgabe speichert der Server.
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "kontext", "quelle", "check", "autor", "agent", "src", "stateId"];
+const ID = /^[\w.-]{1,80}$/;
+const MAX_AUFGABE = 200_000;
+const saubereAufgabe = (a) => {
+  if (!a || typeof a !== "object") throw fehler(400, "Aufgabe fehlt");
+  const out = {};
+  for (const f of FELDER) if (a[f] !== undefined && a[f] !== null) out[f] = a[f];
+  if (!["mc", "card", "open"].includes(out.type)) throw fehler(400, "Typ muss mc, card oder open sein");
+  if (!out.q || !out.a) throw fehler(400, "Frage und Lösung sind Pflicht");
+  if (out.type === "mc" && (!Array.isArray(out.options) || out.options.length < 2)) throw fehler(400, "Multiple Choice braucht mindestens zwei Antworten");
+  if (out.type === "mc") out.options[0] = String(out.a);
+  if (JSON.stringify(out).length > MAX_AUFGABE) throw fehler(413, "Aufgabe zu groß");
+  return out;
+};
+
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) => {
+  const dir = path.join(dataDir, "lernen");
+  fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
+  const datei = (n) => path.join(dir, n);
+
+  let konten = lies(datei("konten.json"), []);
+  let tokens = lies(datei("tokens.json"), {});
+  const ab = lies(datei("aufgaben.json"), {});
+  let bank = { stand: ab.stand || 0, aufgaben: ab.aufgaben || {}, korrekturen: ab.korrekturen || [] };
+  let meldungen = lies(datei("meldungen.json"), []);
+  const bewertungen = lies(datei("bewertungen.json"), {});
+  const sichereBewertungen = () => atomar(datei("bewertungen.json"), JSON.stringify(bewertungen));
+  const fehlversuche = new Map();
+
+  const sichereKonten = () => atomar(datei("konten.json"), JSON.stringify(konten, null, 2));
+  const sichereTokens = () => atomar(datei("tokens.json"), JSON.stringify(tokens));
+  const sichereBank = () => atomar(datei("aufgaben.json"), JSON.stringify(bank));
+  const sichereMeldungen = () => atomar(datei("meldungen.json"), JSON.stringify(meldungen, null, 1));
+
+  const kontoAnlegen = ({ name, passwort, rolle = "lernen" }) => {
+    if (!nameOk(name)) throw fehler(400, "Name: 2 bis 40 Zeichen, Buchstaben, Ziffern, Punkt, Strich, Leerzeichen");
+    if (!passwortOk(passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
+    if (!["admin", "lernen"].includes(rolle)) throw fehler(400, "Rolle muss admin oder lernen sein");
+    if (konten.some((k) => k.name.toLowerCase() === name.trim().toLowerCase())) throw fehler(409, "Den Namen gibt es schon");
+    const salt = crypto.randomBytes(16).toString("hex");
+    const k = { id: neueId("k"), name: name.trim(), rolle, salt, hash: hashe(passwort, salt), erstellt: new Date().toISOString() };
+    konten.push(k);
+    sichereKonten();
+    return k;
+  };
+
+  if (!konten.length && adminName && adminPasswort) {
+    kontoAnlegen({ name: adminName, passwort: adminPasswort, rolle: "admin" });
+    console.log(`Lernen: Admin-Konto „${adminName}“ angelegt`);
+  }
+
+  // Abgelaufene Tokens beim Start entfernen
+  const jetzt0 = Date.now();
+  for (const [h, t] of Object.entries(tokens)) if (t.bis < jetzt0 || !konten.some((k) => k.id === t.konto)) delete tokens[h];
+  sichereTokens();
+
+  const pruefePasswort = (k, passwort) => {
+    const a = Buffer.from(hashe(passwort, k.salt), "hex");
+    const b = Buffer.from(k.hash, "hex");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+
+  const anmelden = ({ name, passwort } = {}, ip) => {
+    const jetzt = Date.now();
+    const f = (fehlversuche.get(ip) || []).filter((t) => jetzt - t < 15 * 60_000);
+    if (f.length >= FEHLVERSUCHE) throw fehler(429, "Zu viele Fehlversuche. Warte 15 Minuten.");
+    const k = konten.find((x) => x.name.toLowerCase() === String(name || "").trim().toLowerCase());
+    if (!k || !pruefePasswort(k, passwort || "")) {
+      fehlversuche.set(ip, [...f, jetzt]);
+      throw fehler(401, "Name oder Passwort falsch");
+    }
+    fehlversuche.delete(ip);
+    const token = crypto.randomBytes(32).toString("base64url");
+    tokens[sha(token)] = { konto: k.id, bis: jetzt + TOKEN_TAGE * 86400_000 };
+    sichereTokens();
+    return { token, konto: oeffentlich(k) };
+  };
+
+  const kontoAus = (req) => {
+    const t = (req.headers.authorization || "").replace(/^Bearer /, "");
+    const e = t && tokens[sha(t)];
+    if (!e || e.bis < Date.now()) return null;
+    return konten.find((k) => k.id === e.konto) || null;
+  };
+
+  // ---- Aufgaben ----
+  // Sterne: Durchschnitt und Anzahl an jeder Aufgabe, eigene Sterne getrennt
+  const aufgabenListe = () => Object.values(bank.aufgaben).map((a) => {
+    const b = Object.values(bewertungen[a.id] || {});
+    return b.length ? { ...a, sterne: Math.round((b.reduce((x, y) => x + y, 0) / b.length) * 100) / 100, bewertungen: b.length } : a;
+  });
+  const meineSterne = (k) => Object.fromEntries(Object.entries(bewertungen).filter(([, b]) => b[k.id]).map(([id, b]) => [id, b[k.id]]));
+  const bewerten = (id, sterne, k) => {
+    if (!bank.aufgaben[id]) throw fehler(404, "Aufgabe nicht gefunden");
+    const n = Number(sterne);
+    if (!(Number.isInteger(n) && n >= 0 && n <= 5)) throw fehler(400, "Sterne: 1 bis 5, 0 nimmt die Bewertung zurück");
+    const b = (bewertungen[id] = bewertungen[id] || {});
+    if (n) b[k.id] = n; else delete b[k.id];
+    if (!Object.keys(b).length) delete bewertungen[id];
+    bank.stand++;
+    sichereBewertungen();
+    sichereBank();
+    return aufgabenListe().find((a) => a.id === id);
+  };
+  const darfAendern = (k, a) => k.rolle === "admin" || a.vonId === k.id;
+  const gleich = (a, b) => FELDER.every((f) => JSON.stringify(a[f]) === JSON.stringify(b[f]));
+  const logKorrektur = (a, notiz, k) => {
+    bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
+    if (bank.korrekturen.length > MAX_KORREKTUREN) bank.korrekturen = bank.korrekturen.slice(-MAX_KORREKTUREN);
+  };
+  const aufgabeNeu = (roh, k) => {
+    const a = saubereAufgabe(roh);
+    const id = typeof roh.id === "string" && ID.test(roh.id) ? roh.id : neueId("s");
+    if (bank.aufgaben[id]) throw fehler(409, "Die Aufgaben-ID gibt es schon");
+    bank.stand++;
+    bank.aufgaben[id] = { ...a, id, version: 1, geaendert: new Date().toISOString(), von: k.name, vonId: k.id };
+    sichereBank();
+    return bank.aufgaben[id];
+  };
+  const aufgabeKorrigieren = (id, { aufgabe, notiz = "", zuruecksetzen = true }, k) => {
+    const alt = bank.aufgaben[id];
+    if (!alt) throw fehler(404, "Aufgabe nicht gefunden");
+    if (!darfAendern(k, alt)) throw fehler(403, "Nur Admins und wer die Aufgabe hochgeladen hat, dürfen sie ändern");
+    const a = saubereAufgabe({ ...alt, ...aufgabe });
+    bank.stand++;
+    const neu = { ...alt, ...a, version: zuruecksetzen ? alt.version + 1 : alt.version, geaendert: new Date().toISOString(), geaendertVon: k.name };
+    for (const f of FELDER) if (a[f] === undefined) delete neu[f];
+    bank.aufgaben[id] = neu;
+    if (zuruecksetzen) logKorrektur(neu, notiz, k);
+    sichereBank();
+    return neu;
+  };
+  const aufgabeVerbergen = (id, verborgen, k) => {
+    const a = bank.aufgaben[id];
+    if (!a) throw fehler(404, "Aufgabe nicht gefunden");
+    if (!darfAendern(k, a)) throw fehler(403, "Nur Admins und wer die Aufgabe hochgeladen hat, dürfen sie verbergen");
+    bank.stand++;
+    if (verborgen) a.verborgen = true; else delete a.verborgen;
+    a.geaendert = new Date().toISOString();
+    sichereBank();
+    return a;
+  };
+  // Import-Datei (von der App schon ins Aufgabenformat gebracht). Neue IDs kommen dazu,
+  // eigene vorhandene werden bei geändertem Inhalt als Korrektur übernommen, fremde bleiben unberührt.
+  const importieren = (liste, k) => {
+    if (!Array.isArray(liste)) throw fehler(400, "aufgaben muss eine Liste sein");
+    if (liste.length > 5000) throw fehler(413, "Höchstens 5000 Aufgaben je Import");
+    const out = { neu: 0, aktualisiert: 0, unveraendert: 0, fremd: [], fehlerhaft: [] };
+    for (const roh of liste) {
+      if (!roh || typeof roh.id !== "string" || !ID.test(roh.id)) { out.fehlerhaft.push(roh && roh.id); continue; }
+      let a;
+      try { a = saubereAufgabe(roh); } catch { out.fehlerhaft.push(roh.id); continue; }
+      const alt = bank.aufgaben[roh.id];
+      if (!alt) {
+        bank.aufgaben[roh.id] = { ...a, id: roh.id, version: 1, geaendert: new Date().toISOString(), von: k.name, vonId: k.id };
+        out.neu++;
+      } else if (!darfAendern(k, alt)) out.fremd.push(roh.id);
+      else if (gleich(alt, a)) out.unveraendert++;
+      else {
+        const neu = { ...alt, version: alt.version + 1, geaendert: new Date().toISOString(), geaendertVon: k.name };
+        for (const f of FELDER) { if (a[f] === undefined) delete neu[f]; else neu[f] = a[f]; }
+        bank.aufgaben[roh.id] = neu;
+        logKorrektur(neu, "Neue Fassung aus Import-Datei", k);
+        out.aktualisiert++;
+      }
+    }
+    if (out.neu || out.aktualisiert) { bank.stand++; sichereBank(); }
+    return out;
+  };
+
+  // ---- Lernstand ----
+  const fortschrittDatei = (id) => path.join(dir, "fortschritt", `${id}.json`);
+  const cache = new Map();
+  const fortschritt = (id) => {
+    if (!cache.has(id)) {
+      const f = lies(fortschrittDatei(id), null);
+      cache.set(id, { rev: f?.rev || 0, settings: f?.settings || {}, lists: Object.fromEntries(LISTEN.map((l) => [l, f?.lists?.[l] || {}])) });
+    }
+    return cache.get(id);
+  };
+  const fortschrittAendern = (id, { aenderungen = [], settings } = {}) => {
+    if (!Array.isArray(aenderungen)) throw fehler(400, "aenderungen muss eine Liste sein");
+    const f = fortschritt(id);
+    for (const c of aenderungen) {
+      if (!c || !LISTEN.includes(c.liste) || typeof c.id !== "string" || !c.id) throw fehler(400, "Ungültige Änderung");
+      if (c.wert === null || c.wert === undefined) delete f.lists[c.liste][c.id];
+      else f.lists[c.liste][c.id] = { ...c.wert, id: c.id };
+    }
+    if (settings && typeof settings === "object") f.settings = settings;
+    const text = JSON.stringify(f);
+    if (text.length > MAX_FORTSCHRITT) { cache.delete(id); throw fehler(413, "Speicher voll: lösche altes Material"); }
+    f.rev++;
+    atomar(fortschrittDatei(id), JSON.stringify(f));
+    return f.rev;
+  };
+
+  // ---- HTTP ----
+  const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
+
+  const behandle = async (req, res, url, p, { json, lesen, ip }) => {
+    if (p[0] === "lernen" && p.length === 1 && req.method === "GET") {
+      const f = datei("app.html");
+      if (!fs.existsSync(f)) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Die Prüfungsplaner-App ist noch nicht auf dem Server. Ein Admin kann sie in der App unter Verwaltung hochladen oder app.html nach DATA_DIR/lernen/ kopieren.");
+        return true;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
+      fs.createReadStream(f).pipe(res);
+      return true;
+    }
+    if (p[0] !== "api" || p[1] !== "lernen") return false;
+    const r = p.slice(2);
+    const m = req.method;
+
+    if (r[0] === "anmelden" && m === "POST") return json(res, 200, anmelden((await lesen(req)) || {}, ip)), true;
+
+    const k = kontoAus(req);
+    if (!k) return json(res, 401, { error: "Bitte anmelden" }), true;
+
+    if (r[0] === "abmelden" && m === "POST") {
+      delete tokens[sha((req.headers.authorization || "").replace(/^Bearer /, ""))];
+      sichereTokens();
+      return json(res, 200, { ok: true }), true;
+    }
+    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k) }), true;
+    if (r[0] === "passwort" && m === "POST") {
+      const b = (await lesen(req)) || {};
+      if (!pruefePasswort(k, b.alt || "")) throw fehler(403, "Altes Passwort stimmt nicht");
+      if (!passwortOk(b.neu)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
+      k.salt = crypto.randomBytes(16).toString("hex");
+      k.hash = hashe(b.neu, k.salt);
+      sichereKonten();
+      return json(res, 200, { ok: true }), true;
+    }
+    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev }), true;
+
+    if (r[0] === "aufgaben") {
+      if (r.length === 1 && m === "GET") return json(res, 200, { stand: bank.stand, aufgaben: aufgabenListe(), korrekturen: bank.korrekturen.slice(-300), meineSterne: meineSterne(k) }), true;
+      if (r.length === 3 && r[2] === "bewertung" && m === "POST") return json(res, 200, bewerten(decodeURIComponent(r[1]), ((await lesen(req)) || {}).sterne, k)), true;
+      if (r.length === 1 && m === "POST") return json(res, 201, aufgabeNeu(((await lesen(req)) || {}).aufgabe, k)), true;
+      if (r.length === 2 && r[1] === "import" && m === "POST") return json(res, 200, importieren(((await lesen(req)) || {}).aufgaben, k)), true;
+      const id = decodeURIComponent(r[1] || "");
+      if (r.length === 2 && m === "PUT") return json(res, 200, aufgabeKorrigieren(id, (await lesen(req)) || {}, k)), true;
+      if (r.length === 2 && m === "DELETE") return json(res, 200, aufgabeVerbergen(id, true, k)), true;
+      if (r.length === 3 && r[2] === "wiederherstellen" && m === "POST") return json(res, 200, aufgabeVerbergen(id, false, k)), true;
+    }
+
+    if (r[0] === "fortschritt" && r.length === 1) {
+      if (m === "GET") return json(res, 200, fortschritt(k.id)), true;
+      if (m === "POST") return json(res, 200, { rev: fortschrittAendern(k.id, (await lesen(req)) || {}) }), true;
+    }
+
+    if (r[0] === "meldungen") {
+      if (r.length === 1 && m === "POST") {
+        const b = (await lesen(req)) || {};
+        if (typeof b.aufgabe !== "string" || !String(b.text || "").trim()) throw fehler(400, "Aufgabe und Text sind Pflicht");
+        const e = { id: neueId("m"), aufgabe: b.aufgabe, q: String(b.q || "").slice(0, 300), text: String(b.text).slice(0, 1000), von: k.name, zeit: new Date().toISOString(), erledigt: false };
+        meldungen.push(e);
+        if (meldungen.length > 2000) meldungen = meldungen.slice(-2000);
+        sichereMeldungen();
+        return json(res, 201, e), true;
+      }
+      admin(k);
+      if (r.length === 1 && m === "GET") return json(res, 200, meldungen), true;
+      if (r.length === 2 && m === "PUT") {
+        const e = meldungen.find((x) => x.id === r[1]);
+        if (!e) throw fehler(404, "Meldung nicht gefunden");
+        e.erledigt = !!((await lesen(req)) || {}).erledigt;
+        sichereMeldungen();
+        return json(res, 200, e), true;
+      }
+    }
+
+    if (r[0] === "konten") {
+      admin(k);
+      if (r.length === 1 && m === "GET") return json(res, 200, konten.map(oeffentlich)), true;
+      if (r.length === 1 && m === "POST") return json(res, 201, oeffentlich(kontoAnlegen((await lesen(req)) || {}))), true;
+      const z = konten.find((x) => x.id === r[1]);
+      if (!z) throw fehler(404, "Konto nicht gefunden");
+      if (r.length === 2 && m === "PUT") {
+        const b = (await lesen(req)) || {};
+        if (b.rolle !== undefined) {
+          if (!["admin", "lernen"].includes(b.rolle)) throw fehler(400, "Rolle muss admin oder lernen sein");
+          if (z.rolle === "admin" && b.rolle !== "admin" && konten.filter((x) => x.rolle === "admin").length < 2) throw fehler(409, "Der letzte Admin bleibt Admin");
+          z.rolle = b.rolle;
+        }
+        if (b.passwort !== undefined) {
+          if (!passwortOk(b.passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
+          z.salt = crypto.randomBytes(16).toString("hex");
+          z.hash = hashe(b.passwort, z.salt);
+          for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id && z.id !== k.id) delete tokens[h];
+          sichereTokens();
+        }
+        sichereKonten();
+        return json(res, 200, oeffentlich(z)), true;
+      }
+      if (r.length === 2 && m === "DELETE") {
+        if (z.id === k.id) throw fehler(409, "Das eigene Konto lässt sich nicht löschen");
+        konten = konten.filter((x) => x.id !== z.id);
+        for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id) delete tokens[h];
+        cache.delete(z.id);
+        for (const [id, b] of Object.entries(bewertungen)) { delete b[z.id]; if (!Object.keys(b).length) delete bewertungen[id]; }
+        sichereBewertungen();
+        fs.rmSync(fortschrittDatei(z.id), { force: true });
+        sichereKonten(); sichereTokens();
+        return json(res, 200, { ok: true }), true;
+      }
+    }
+
+    if (r[0] === "app" && r.length === 1 && m === "PUT") {
+      admin(k);
+      const b = (await lesen(req)) || {};
+      if (typeof b.html !== "string" || !/^\s*<!doctype html/i.test(b.html)) throw fehler(400, "html fehlt");
+      atomar(datei("app.html"), b.html);
+      return json(res, 200, { ok: true, bytes: Buffer.byteLength(b.html) }), true;
+    }
+
+    json(res, 404, { error: "Not found" });
+    return true;
+  };
+
+  return { behandle, kontoAnlegen };
+};
