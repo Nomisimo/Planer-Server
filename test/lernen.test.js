@@ -216,3 +216,21 @@ test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins
     assert.equal(r.body.von, "Momo");
   } finally { await u.ende(); }
 });
+
+test("Beschriften und Lösungsgrafik: Felder werden geprüft, Lösungsgrafik zählt nicht als Korrektur", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+    const b = { id: "x.momo.sw", type: "beschriften", lf: "lf5", topic: "Scheinwerfer", q: "Beschrifte", a: "1: Linse · 2: Lampe", bild: svg, felder: [{ x: 10, y: 20, a: "Linse" }, { x: 50, y: 50, a: "Lampe" }], options: ["Reflektor"] };
+    const kaputt = { ...b, id: "x.momo.kaputt", felder: [{ x: 120, y: 0, a: "Linse" }, { x: 1, y: 1, a: "Lampe" }] };
+    const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: [b, kaputt] }, admin);
+    assert.equal(imp.body.neu, 1);
+    assert.deepEqual(imp.body.fehlerhaft, ["x.momo.kaputt"]);
+    const t = (await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.find((x) => x.id === "x.momo.sw");
+    assert.deepEqual(t.options, ["Linse", "Lampe", "Reflektor"]);
+    const g = await u.post("/api/lernen/aufgaben/x.momo.sw", { aufgabe: { bildLoesung: svg.replace("10", "20") } }, admin, "PUT");
+    assert.equal(g.body.version, 1);
+    assert.match(g.body.bildLoesung, /20/);
+  } finally { await u.ende(); }
+});

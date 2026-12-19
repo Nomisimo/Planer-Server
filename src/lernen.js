@@ -48,14 +48,24 @@ const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
   if (!a || typeof a !== "object") throw fehler(400, "Aufgabe fehlt");
   const out = {};
   for (const f of FELDER) if (a[f] !== undefined && a[f] !== null) out[f] = a[f];
-  if (!["mc", "card", "open"].includes(out.type)) throw fehler(400, "Typ muss mc, card oder open sein");
+  if (!["mc", "card", "open", "beschriften"].includes(out.type)) throw fehler(400, "Typ muss mc, card, open oder beschriften sein");
+  if (out.type === "beschriften") {
+    const f = out.felder;
+    if (!out.bild || !Array.isArray(f) || f.length < 2 || f.length > 12) throw fehler(400, "Beschriften braucht eine Grafik und 2 bis 12 Felder");
+    out.felder = f.map((x) => {
+      const n = { x: Number(x && x.x), y: Number(x && x.y), a: String((x && x.a) || "").slice(0, 60) };
+      if (!(n.x >= 0 && n.x <= 100 && n.y >= 0 && n.y <= 100) || !n.a) throw fehler(400, "Feld braucht x, y (0 bis 100) und a");
+      return n;
+    });
+    out.options = [...new Set([...out.felder.map((x) => x.a), ...(Array.isArray(out.options) ? out.options.map((o) => String(o).slice(0, 60)) : [])])].slice(0, 18);
+  } else delete out.felder;
   if (!out.q || !out.a) throw fehler(400, "Frage und Lösung sind Pflicht");
   if (out.type === "mc" && (!Array.isArray(out.options) || out.options.length < 2)) throw fehler(400, "Multiple Choice braucht mindestens zwei Antworten");
   if (out.type === "mc") out.options[0] = String(out.a);
@@ -156,7 +166,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   const darfAendern = (k, a) => k.rolle === "admin" || a.vonId === k.id;
   const gleich = (a, b, felder = FELDER) => felder.every((f) => JSON.stringify(a[f]) === JSON.stringify(b[f]));
   // Nur die Grafik geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
-  const GRAFIK = ["bild", "diagram", "dd"];
+  const GRAFIK = ["bild", "bildLoesung", "diagram", "dd"];
   const nurGrafik = (a, b) => gleich(a, b, FELDER.filter((f) => !GRAFIK.includes(f)));
   const logKorrektur = (a, notiz, k) => {
     bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
