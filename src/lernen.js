@@ -8,6 +8,7 @@
 //   aufgaben.json          { stand, aufgaben: { id: { id, version, geaendert, verborgen?, ...Inhalt } }, korrekturen: [...] }
 //   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
 //   meldungen.json         [{ id, aufgabe, text, von, zeit, erledigt }]
+//   kalibrierung.json      { aufgabe: { d, n, zeiten: [...] } }  anonym, ohne Konto (Schwierigkeit je Aufgabe)
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen)
@@ -48,7 +49,7 @@ const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
@@ -86,6 +87,14 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   let meldungen = lies(datei("meldungen.json"), []);
   const bewertungen = lies(datei("bewertungen.json"), {});
   const sichereBewertungen = () => atomar(datei("bewertungen.json"), JSON.stringify(bewertungen));
+  const kalibrierung = lies(datei("kalibrierung.json"), {});
+  let kalibTimer = null;
+  const sichereKalibrierung = () => {
+    // gebündelt schreiben: viele kleine Meldungen, Verlust weniger Sekunden ist egal
+    if (kalibTimer) return;
+    kalibTimer = setTimeout(() => { kalibTimer = null; atomar(datei("kalibrierung.json"), JSON.stringify(kalibrierung)); }, 2000);
+    kalibTimer.unref?.();
+  };
   const fehlversuche = new Map();
 
   const sichereKonten = () => atomar(datei("konten.json"), JSON.stringify(konten, null, 2));
@@ -148,8 +157,39 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   // Sterne: Durchschnitt und Anzahl an jeder Aufgabe, eigene Sterne getrennt
   const aufgabenListe = () => Object.values(bank.aufgaben).map((a) => {
     const b = Object.values(bewertungen[a.id] || {});
-    return b.length ? { ...a, sterne: Math.round((b.reduce((x, y) => x + y, 0) / b.length) * 100) / 100, bewertungen: b.length } : a;
+    const out = b.length ? { ...a, sterne: Math.round((b.reduce((x, y) => x + y, 0) / b.length) * 100) / 100, bewertungen: b.length } : a;
+    return mitKalibrierung(out);
   });
+  // Ab 5 Antworten liefert der Server die gemessene Schwierigkeit (Elo) und Zielzeit (Median richtiger Antworten).
+  const mitKalibrierung = (a) => {
+    const c = kalibrierung[a.id];
+    if (!c || c.n < 5) return a;
+    const z = [...c.zeiten].sort((x, y) => x - y);
+    return { ...a, schwierigkeit: Math.round(c.d), antworten: c.n, ...(z.length >= 3 ? { zielzeit: z[Math.floor(z.length / 2)] } : {}) };
+  };
+
+  // Anonyme Kalibrierung (Recherche: multivariates Elo, abklingendes K je Aufgabe).
+  // Je Antwort: aufgabe, q (Qualität 0..1), sek, elo (Stand der Person), start (geschätzte Startschwierigkeit).
+  // Gespeichert wird nur je Aufgabe, nie wer geantwortet hat.
+  const kalibrieren = (liste) => {
+    if (!Array.isArray(liste)) throw fehler(400, "antworten muss eine Liste sein");
+    if (liste.length > 500) throw fehler(413, "Höchstens 500 Antworten je Anfrage");
+    let n = 0;
+    for (const e of liste) {
+      if (!e || typeof e.aufgabe !== "string" || !bank.aufgaben[e.aufgabe]) continue;
+      const q = Number(e.q), elo = Number(e.elo), sek = Number(e.sek), start = Number(e.start);
+      if (!(q >= 0 && q <= 1) || !(elo >= 300 && elo <= 2500)) continue;
+      const c = (kalibrierung[e.aufgabe] = kalibrierung[e.aufgabe] || { d: start >= 300 && start <= 2500 ? start : 1000, n: 0, zeiten: [] });
+      const k = c.n < 10 ? 32 : c.n < 30 ? 16 : 4;
+      const erwartet = 1 / (1 + 10 ** ((c.d - elo) / 400));
+      c.d = Math.round((c.d - k * (q - erwartet)) * 10) / 10;
+      c.n++;
+      if (q >= 0.6 && sek > 0 && sek <= 900) c.zeiten = [...c.zeiten, Math.round(sek)].slice(-31);
+      n++;
+    }
+    if (n) sichereKalibrierung();
+    return { ok: true, uebernommen: n };
+  };
   const meineSterne = (k) => Object.fromEntries(Object.entries(bewertungen).filter(([, b]) => b[k.id]).map(([id, b]) => [id, b[k.id]]));
   const bewerten = (id, sterne, k) => {
     if (!bank.aufgaben[id]) throw fehler(404, "Aufgabe nicht gefunden");
@@ -191,7 +231,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     const neu = { ...alt, ...a, version: inhaltlich ? alt.version + 1 : alt.version, geaendert: new Date().toISOString(), geaendertVon: k.name };
     for (const f of FELDER) if (a[f] === undefined) delete neu[f];
     bank.aufgaben[id] = neu;
-    if (inhaltlich) logKorrektur(neu, notiz, k);
+    if (inhaltlich) { logKorrektur(neu, notiz, k); delete kalibrierung[id]; sichereKalibrierung(); }
     sichereBank();
     return neu;
   };
@@ -231,6 +271,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         for (const f of FELDER) { if (a[f] === undefined) delete neu[f]; else neu[f] = a[f]; }
         bank.aufgaben[roh.id] = neu;
         logKorrektur(neu, "Neue Fassung aus Import-Datei", k);
+        delete kalibrierung[roh.id];
         out.aktualisiert++;
       }
     }
@@ -315,6 +356,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       if (r.length === 2 && m === "DELETE") return json(res, 200, aufgabeVerbergen(id, true, k)), true;
       if (r.length === 3 && r[2] === "wiederherstellen" && m === "POST") return json(res, 200, aufgabeVerbergen(id, false, k)), true;
     }
+
+    if (r[0] === "kalibrierung" && r.length === 1 && m === "POST") return json(res, 200, kalibrieren(((await lesen(req)) || {}).antworten)), true;
 
     if (r[0] === "fortschritt" && r.length === 1) {
       if (m === "GET") return json(res, 200, fortschritt(k.id)), true;
