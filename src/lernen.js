@@ -6,6 +6,7 @@
 //   konten.json            [{ id, name, rolle: "admin"|"lernen", salt, hash, erstellt }]
 //   tokens.json            { sha256(token): { konto, bis } }
 //   aufgaben.json          { stand, aufgaben: { id: { id, version, geaendert, verborgen?, ...Inhalt } }, korrekturen: [...] }
+//   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
 //   meldungen.json         [{ id, aufgabe, text, von, zeit, erledigt }]
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
 //   app.html               die Web-App (GET /lernen)
@@ -69,6 +70,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   const ab = lies(datei("aufgaben.json"), {});
   let bank = { stand: ab.stand || 0, aufgaben: ab.aufgaben || {}, korrekturen: ab.korrekturen || [] };
   let meldungen = lies(datei("meldungen.json"), []);
+  const bewertungen = lies(datei("bewertungen.json"), {});
+  const sichereBewertungen = () => atomar(datei("bewertungen.json"), JSON.stringify(bewertungen));
   const fehlversuche = new Map();
 
   const sichereKonten = () => atomar(datei("konten.json"), JSON.stringify(konten, null, 2));
@@ -128,7 +131,24 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   };
 
   // ---- Aufgaben ----
-  const aufgabenListe = () => Object.values(bank.aufgaben);
+  // Sterne: Durchschnitt und Anzahl an jeder Aufgabe, eigene Sterne getrennt
+  const aufgabenListe = () => Object.values(bank.aufgaben).map((a) => {
+    const b = Object.values(bewertungen[a.id] || {});
+    return b.length ? { ...a, sterne: Math.round((b.reduce((x, y) => x + y, 0) / b.length) * 100) / 100, bewertungen: b.length } : a;
+  });
+  const meineSterne = (k) => Object.fromEntries(Object.entries(bewertungen).filter(([, b]) => b[k.id]).map(([id, b]) => [id, b[k.id]]));
+  const bewerten = (id, sterne, k) => {
+    if (!bank.aufgaben[id]) throw fehler(404, "Aufgabe nicht gefunden");
+    const n = Number(sterne);
+    if (!(Number.isInteger(n) && n >= 0 && n <= 5)) throw fehler(400, "Sterne: 1 bis 5, 0 nimmt die Bewertung zurück");
+    const b = (bewertungen[id] = bewertungen[id] || {});
+    if (n) b[k.id] = n; else delete b[k.id];
+    if (!Object.keys(b).length) delete bewertungen[id];
+    bank.stand++;
+    sichereBewertungen();
+    sichereBank();
+    return aufgabenListe().find((a) => a.id === id);
+  };
   const darfAendern = (k, a) => k.rolle === "admin" || a.vonId === k.id;
   const gleich = (a, b) => FELDER.every((f) => JSON.stringify(a[f]) === JSON.stringify(b[f]));
   const logKorrektur = (a, notiz, k) => {
@@ -263,7 +283,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev }), true;
 
     if (r[0] === "aufgaben") {
-      if (r.length === 1 && m === "GET") return json(res, 200, { stand: bank.stand, aufgaben: aufgabenListe(), korrekturen: bank.korrekturen.slice(-300) }), true;
+      if (r.length === 1 && m === "GET") return json(res, 200, { stand: bank.stand, aufgaben: aufgabenListe(), korrekturen: bank.korrekturen.slice(-300), meineSterne: meineSterne(k) }), true;
+      if (r.length === 3 && r[2] === "bewertung" && m === "POST") return json(res, 200, bewerten(decodeURIComponent(r[1]), ((await lesen(req)) || {}).sterne, k)), true;
       if (r.length === 1 && m === "POST") return json(res, 201, aufgabeNeu(((await lesen(req)) || {}).aufgabe, k)), true;
       if (r.length === 2 && r[1] === "import" && m === "POST") return json(res, 200, importieren(((await lesen(req)) || {}).aufgaben, k)), true;
       const id = decodeURIComponent(r[1] || "");
@@ -326,6 +347,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         konten = konten.filter((x) => x.id !== z.id);
         for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id) delete tokens[h];
         cache.delete(z.id);
+        for (const [id, b] of Object.entries(bewertungen)) { delete b[z.id]; if (!Object.keys(b).length) delete bewertungen[id]; }
+        sichereBewertungen();
         fs.rmSync(fortschrittDatei(z.id), { force: true });
         sichereKonten(); sichereTokens();
         return json(res, 200, { ok: true }), true;

@@ -147,6 +147,26 @@ test("Lernstand ist je Konto getrennt und übersteht Neustart; Meldungen gehen a
   } finally { await u.ende(); }
 });
 
+test("Sterne: je Person eine Bewertung, Durchschnitt an der Aufgabe, zurücknehmen", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+    await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I" }] }, admin);
+    await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 5 }, admin);
+    await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 2 }, lea);
+    const r = await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 4 }, lea);
+    assert.deepEqual([r.body.sterne, r.body.bewertungen], [4.5, 2]);
+    assert.equal((await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 6 }, lea)).status, 400);
+    assert.deepEqual((await u.req("/api/lernen/aufgaben", { token: lea })).body.meineSterne, { b001: 4 });
+    await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 0 }, lea);
+    await u.neustart();
+    const l = (await u.req("/api/lernen/aufgaben", { token: lea })).body;
+    assert.deepEqual([l.aufgaben[0].sterne, l.aufgaben[0].bewertungen, l.meineSterne], [5, 1, {}]);
+  } finally { await u.ende(); }
+});
+
 test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", async () => {
   const u = await umgebung({}, { authToken: "lan-token" });
   try {

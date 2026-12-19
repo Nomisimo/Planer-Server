@@ -44,6 +44,7 @@ Der Server hält für den [Prüfungsplaner](https://github.com/Nomisimo/Klausurp
 - **Konten** legt nur ein Admin an (in der App unter „Verwaltung“). Den ersten Admin legt der Server aus `LERN_ADMIN_NAME`/`LERN_ADMIN_PASSWORT` an. Passwörter liegen mit scrypt gehasht, Tokens nur als SHA-256. Nach 10 Fehlversuchen ist eine IP 15 Minuten gesperrt.
 - **Aufgaben** liegen zentral in `DATA_DIR/lernen/aufgaben.json`. Neue Aufgaben kommen als Import-Datei im Format aus [`docs/AUFGABEN-FORMAT.md`](https://github.com/Nomisimo/Klausurplaner-/blob/main/docs/AUFGABEN-FORMAT.md) des Klausurplaners; jede Person schreibt sie mit ihrem eigenen Agenten (Claude, ChatGPT …) und lädt sie in der App hoch. Autor und Agent stehen an jeder Aufgabe; jede Person wählt in der App, wessen Aufgaben sie nutzt. Ändern dürfen Admins und wer die Aufgabe hochgeladen hat.
 - **Korrektur**: Die Version der Aufgabe steigt und sie kommt ins Korrektur-Log; die Apps setzen den Lernstand dieser Aufgabe auf 0 und zeigen einen kurzen Hinweis. Lädt jemand seine Datei neu hoch, gelten geänderte Aufgaben ebenfalls als korrigiert. Tippfehler lassen sich ohne Zurücksetzen speichern.
+- **Sterne**: Jede Person kann eine Aufgabe freiwillig mit 1 bis 5 Sternen bewerten. Die Aufgabenliste enthält Durchschnitt und Anzahl; die App nimmt gut bewertete neue Aufgaben zuerst dran.
 - **Lernstand** je Konto in `DATA_DIR/lernen/fortschritt/<konto>.json` (Fälligkeiten, eigene Karten, Lektionen, Material, Tage, Einstellungen).
 - **Web-App** unter `GET /lernen`. Ein Admin lädt die aktuelle Version in der App unter „Verwaltung“ hoch, oder die gebaute `pruefungsplaner.html` als `DATA_DIR/lernen/app.html` ablegen.
 
@@ -54,7 +55,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/anmelden` | `{ name, passwort }` → `{ token, konto }` |
 | `GET /api/lernen/ich`, `POST /api/lernen/abmelden`, `POST /api/lernen/passwort` | eigenes Konto |
 | `GET /api/lernen/stand` | Zähler für Aufgaben und eigenen Lernstand (zum Abfragen auf Änderungen) |
-| `GET /api/lernen/aufgaben` | alle Aufgaben mit Version, Korrektur-Log |
+| `GET /api/lernen/aufgaben` | alle Aufgaben mit Version und Sternen, Korrektur-Log, eigene Sterne |
+| `POST /api/lernen/aufgaben/:id/bewertung` | `{ sterne: 1..5 }`, `0` nimmt die eigene Bewertung zurück |
 | `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...] }` neue anlegen, eigene aktualisieren |
 | `POST /api/lernen/aufgaben`, `PUT …/:id`, `DELETE …/:id`, `POST …/:id/wiederherstellen` | anlegen, korrigieren (`{ aufgabe, notiz, zuruecksetzen }`), verbergen (Admin oder wer hochgeladen hat) |
 | `GET/POST /api/lernen/fortschritt` | eigener Lernstand; POST `{ aenderungen: [{ liste, id, wert\|null }], settings? }` |
