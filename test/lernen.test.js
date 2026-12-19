@@ -77,7 +77,7 @@ test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, 
     const ben = await u.anmelden("Ben", "lernen-123");
 
     const basis = [
-      { id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I", erkl: "Ohmsches Gesetz", autor: "Grundbestand", agent: "Claude" },
+      { id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I", erkl: "Ohmsches Gesetz", autor: "Grundbestand", agent: "Claude", calc: true, ergebnis: { wert: 7.25, einheit: "A" } },
       { id: "m001", type: "mc", lf: "lf8", topic: "Ohm", q: "Einheit von R?", a: "Ohm", options: ["Ohm", "Volt", "Watt"] },
       { id: "kaputt", type: "card", q: "ohne Lösung" },
     ];
@@ -98,6 +98,7 @@ test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, 
     const kor = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "U = R · I" }, notiz: "Formel vollständig" }, admin, "PUT");
     assert.equal(kor.body.version, 2);
     assert.equal(kor.body.erkl, "Ohmsches Gesetz");
+    assert.deepEqual(kor.body.ergebnis, { wert: 7.25, einheit: "A" });
     // Tippfehler ohne Zurücksetzen: Version bleibt
     assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { erkl: "Ohmsches Gesetz." }, zuruecksetzen: false }, admin, "PUT")).body.version, 2);
 
@@ -139,10 +140,14 @@ test("Lernstand ist je Konto getrennt und übersteht Neustart; Meldungen gehen a
     assert.equal(f.settings.examDay, "2027-05-11");
     assert.deepEqual((await u.req("/api/lernen/fortschritt", { token: admin })).body.lists.state, {});
 
-    assert.equal((await u.post("/api/lernen/meldungen", { aufgabe: "b001", q: "U = ?", text: "Einheit fehlt" }, lea)).status, 201);
-    assert.equal((await u.req("/api/lernen/meldungen", { token: lea })).status, 403);
+    await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I" }] }, admin);
+    assert.equal((await u.post("/api/lernen/meldungen", { aufgabe: "b001", q: "U = ?", text: "Einheit fehlt", vorschlag: { q: "U = ? (in V)", a: "U = R · I", unbekannt: 1 } }, lea)).status, 201);
+    assert.deepEqual((await u.req("/api/lernen/meldungen", { token: lea })).body, []);
     const m = (await u.req("/api/lernen/meldungen", { token: admin })).body;
     assert.equal(m[0].von, "Lea");
+    assert.deepEqual(m[0].vorschlag, { q: "U = ? (in V)", a: "U = R · I" });
+    assert.equal(m[0].version, 1);
+    assert.equal((await u.post(`/api/lernen/meldungen/${m[0].id}`, { erledigt: true }, lea, "PUT")).status, 403);
     assert.equal((await u.post(`/api/lernen/meldungen/${m[0].id}`, { erledigt: true }, admin, "PUT")).body.erledigt, true);
   } finally { await u.ende(); }
 });
