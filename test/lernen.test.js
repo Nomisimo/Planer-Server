@@ -195,3 +195,73 @@ test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", as
     assert.match(r.body, /Prüfungsplaner/);
   } finally { await u.ende(); }
 });
+
+test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins", async () => {
+  const u = await umgebung({}, { authToken: "lan-token" });
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+    assert.equal((await u.req("/api/lernen/inhalte/moodle")).status, 401);
+    assert.deepEqual((await u.req("/api/lernen/inhalte/moodle", { token: lea })).body.inhalt, null);
+    assert.equal((await u.req("/api/lernen/inhalte/geheim", { token: lea })).status, 404);
+    const inhalt = { faecher: { licht: [{ titel: "Beleuchtungstechnik", url: "https://example.org/kurs" }] } };
+    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt }, lea, "PUT")).status, 403);
+    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt: [1] }, admin, "PUT")).status, 400);
+    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt }, admin, "PUT")).status, 200);
+    await u.neustart();
+    const t = await u.anmelden("Lea", "lernen-123");
+    const r = await u.req("/api/lernen/inhalte/moodle", { token: t });
+    assert.deepEqual(r.body.inhalt, inhalt);
+    assert.equal(r.body.von, "Momo");
+  } finally { await u.ende(); }
+});
+
+test("Beschriften und Lösungsgrafik: Felder werden geprüft, Lösungsgrafik zählt nicht als Korrektur", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+    const b = { id: "x.momo.sw", type: "beschriften", lf: "lf5", topic: "Scheinwerfer", q: "Beschrifte", a: "1: Linse · 2: Lampe", bild: svg, felder: [{ x: 10, y: 20, a: "Linse" }, { x: 50, y: 50, a: "Lampe" }], options: ["Reflektor"] };
+    const kaputt = { ...b, id: "x.momo.kaputt", felder: [{ x: 120, y: 0, a: "Linse" }, { x: 1, y: 1, a: "Lampe" }] };
+    const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: [b, kaputt] }, admin);
+    assert.equal(imp.body.neu, 1);
+    assert.deepEqual(imp.body.fehlerhaft, ["x.momo.kaputt"]);
+    const t = (await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.find((x) => x.id === "x.momo.sw");
+    assert.deepEqual(t.options, ["Linse", "Lampe", "Reflektor"]);
+    const g = await u.post("/api/lernen/aufgaben/x.momo.sw", { aufgabe: { bildLoesung: svg.replace("10", "20") } }, admin, "PUT");
+    assert.equal(g.body.version, 1);
+    assert.match(g.body.bildLoesung, /20/);
+  } finally { await u.ende(); }
+});
+
+test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten, Korrektur setzt zurück", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/aufgaben/import", { aufgaben: [
+      { id: "k1", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "M = ?", a: "F · a", niveau: 3, varianten: [{ q: "Wie rechnet man das Moment?" }] },
+      { id: "k2", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "Einheit?", a: "Nm" },
+    ] }, admin);
+    const leicht = Array.from({ length: 6 }, () => ({ aufgabe: "k2", q: 1, sek: 8, elo: 1000, start: 900 }));
+    const schwer = Array.from({ length: 6 }, (_, i) => ({ aufgabe: "k1", q: i ? 0 : 0.85, sek: 40, elo: 1000, start: 1100 }));
+    const r = await u.post("/api/lernen/kalibrierung", { antworten: [...leicht, ...schwer, { aufgabe: "gibtsnicht", q: 1, elo: 1000 }, { aufgabe: "k1", q: 7, elo: 1000 }] }, admin);
+    assert.deepEqual(r.body, { ok: true, uebernommen: 12 });
+    const a = Object.fromEntries((await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.map((x) => [x.id, x]));
+    assert.ok(a.k2.schwierigkeit < 900 && a.k1.schwierigkeit > 1100, `${a.k2.schwierigkeit} / ${a.k1.schwierigkeit}`);
+    assert.equal(a.k2.zielzeit, 8);
+    assert.equal(a.k2.antworten, 6);
+    assert.equal(a.k1.niveau, 3);
+    assert.equal(a.k1.varianten[0].q, "Wie rechnet man das Moment?");
+    assert.equal((await u.post("/api/lernen/kalibrierung", { antworten: "x" }, admin)).status, 400);
+    assert.equal((await u.post("/api/lernen/kalibrierung", { antworten: [] })).status, 401);
+    // Datei enthält keine Konten
+    await new Promise((ok) => setTimeout(ok, 2200));
+    const roh = fs.readFileSync(path.join(u.dataDir, "lernen", "kalibrierung.json"), "utf8");
+    assert.ok(!roh.includes("Momo") && !/"k[0-9a-f]{12}"/.test(roh));
+    // Inhaltliche Korrektur: Messung beginnt neu
+    await u.post("/api/lernen/aufgaben/k2", { aufgabe: { a: "Newtonmeter (Nm)" } }, admin, "PUT");
+    const b = (await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.find((x) => x.id === "k2");
+    assert.equal(b.schwierigkeit, undefined);
+  } finally { await u.ende(); }
+});

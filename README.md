@@ -59,10 +59,12 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/aufgaben/:id/bewertung` | `{ sterne: 1..5 }`, `0` nimmt die eigene Bewertung zurück |
 | `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...] }` neue anlegen, eigene aktualisieren |
 | `POST /api/lernen/aufgaben`, `PUT …/:id`, `DELETE …/:id`, `POST …/:id/wiederherstellen` | anlegen, korrigieren (`{ aufgabe, notiz, zuruecksetzen }`), verbergen (Admin oder wer hochgeladen hat) |
+| `POST /api/lernen/kalibrierung` | anonym, nur mit Zustimmung in der App: `{ antworten: [{ aufgabe, q, sek, elo, start }] }`. Der Server rechnet je Aufgabe eine Schwierigkeit (Elo, abklingendes K) und die Zielzeit (Median richtiger Antworten) und liefert sie ab 5 Antworten in `GET /api/lernen/aufgaben` als `schwierigkeit`, `zielzeit`, `antworten` mit. Gespeichert wird nur je Aufgabe in `kalibrierung.json`, nie wer geantwortet hat. Eine inhaltliche Korrektur setzt die Messung zurück. |
 | `GET/POST /api/lernen/fortschritt` | eigener Lernstand; POST `{ aenderungen: [{ liste, id, wert\|null }], settings? }` |
 | `POST /api/lernen/meldungen` | „Stimmt nicht“: `{ aufgabe, text, vorschlag?: { q, a, options, erkl, quelle } }` |
 | `GET /api/lernen/meldungen`, `PUT …/:id` | Admins alle, sonst die zu eigenen Aufgaben; `{ erledigt }` |
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
+| `GET /api/lernen/inhalte/:name`, `PUT …` | `moodle` (Kurs-Links) und `nachschlagewerk`: lesen alle Angemeldeten, `PUT { inhalt }` nur Admins. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
 
 ## Einbinden in eine App
