@@ -9,6 +9,7 @@
 //   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
 //   meldungen.json         [{ id, aufgabe, text, von, zeit, erledigt }]
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
+//   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen)
 //
 // Anmeldung: POST /api/lernen/anmelden → Token, danach Authorization: Bearer <token>.
@@ -26,6 +27,8 @@ export const LISTEN = ["state", "cards", "lessons", "materials", "days"];
 const TOKEN_TAGE = 90;
 const MAX_FORTSCHRITT = 15 * 1024 * 1024;
 const MAX_KORREKTUREN = 1000;
+const MAX_INHALT = 5 * 1024 * 1024;
+const INHALTE = ["moodle", "nachschlagewerk"];
 const FEHLVERSUCHE = 10; // je IP in 15 Minuten
 
 const atomar = (file, text) => {
@@ -63,6 +66,7 @@ const saubereAufgabe = (a) => {
 export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
   const datei = (n) => path.join(dir, n);
 
   let konten = lies(datei("konten.json"), []);
@@ -371,6 +375,24 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         fs.rmSync(fortschrittDatei(z.id), { force: true });
         sichereKonten(); sichereTokens();
         return json(res, 200, { ok: true }), true;
+      }
+    }
+
+    // Inhalte: Moodle-Links und Nachschlagewerk. Lesen alle Angemeldeten, schreiben nur Admins.
+    // Die Links zur Schul-Moodle liegen nur hier auf dem Server, nicht im öffentlichen App-Repo.
+    if (r[0] === "inhalte" && r.length === 2) {
+      const name = r[1];
+      if (!INHALTE.includes(name)) throw fehler(404, "Unbekannter Inhalt");
+      const f = path.join(dir, "inhalte", `${name}.json`);
+      if (m === "GET") return json(res, 200, lies(f, { inhalt: null, geaendert: null })), true;
+      if (m === "PUT") {
+        admin(k);
+        const b = (await lesen(req)) || {};
+        if (!b.inhalt || typeof b.inhalt !== "object" || Array.isArray(b.inhalt)) throw fehler(400, "inhalt muss ein Objekt sein");
+        const text = JSON.stringify({ inhalt: b.inhalt, geaendert: new Date().toISOString(), von: k.name });
+        if (Buffer.byteLength(text) > MAX_INHALT) throw fehler(413, "Inhalt zu groß");
+        atomar(f, text);
+        return json(res, 200, { ok: true, bytes: Buffer.byteLength(text) }), true;
       }
     }
 

@@ -195,3 +195,24 @@ test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", as
     assert.match(r.body, /Prüfungsplaner/);
   } finally { await u.ende(); }
 });
+
+test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins", async () => {
+  const u = await umgebung({}, { authToken: "lan-token" });
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+    assert.equal((await u.req("/api/lernen/inhalte/moodle")).status, 401);
+    assert.deepEqual((await u.req("/api/lernen/inhalte/moodle", { token: lea })).body.inhalt, null);
+    assert.equal((await u.req("/api/lernen/inhalte/geheim", { token: lea })).status, 404);
+    const inhalt = { faecher: { licht: [{ titel: "Beleuchtungstechnik", url: "https://example.org/kurs" }] } };
+    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt }, lea, "PUT")).status, 403);
+    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt: [1] }, admin, "PUT")).status, 400);
+    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt }, admin, "PUT")).status, 200);
+    await u.neustart();
+    const t = await u.anmelden("Lea", "lernen-123");
+    const r = await u.req("/api/lernen/inhalte/moodle", { token: t });
+    assert.deepEqual(r.body.inhalt, inhalt);
+    assert.equal(r.body.von, "Momo");
+  } finally { await u.ende(); }
+});

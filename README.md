@@ -63,6 +63,7 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/meldungen` | „Stimmt nicht“: `{ aufgabe, text, vorschlag?: { q, a, options, erkl, quelle } }` |
 | `GET /api/lernen/meldungen`, `PUT …/:id` | Admins alle, sonst die zu eigenen Aufgaben; `{ erledigt }` |
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
+| `GET /api/lernen/inhalte/:name`, `PUT …` | `moodle` (Kurs-Links) und `nachschlagewerk`: lesen alle Angemeldeten, `PUT { inhalt }` nur Admins. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
 
 ## Einbinden in eine App
