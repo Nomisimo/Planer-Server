@@ -12,11 +12,15 @@ if (!np) { console.error(`Netzwerkplaner-Code nicht gefunden (gesucht: ${kandida
 
 const gemeinsam = { bundle: true, platform: "node", format: "esm", target: "node20", external: ["ws"], alias: { "@netzwerkplaner": path.join(np, "src", "shared") }, logLevel: "warning" };
 await esbuild.build({ ...gemeinsam, entryPoints: [path.join(ROOT, "src", "server.js")], outfile: path.join(ROOT, "dist", "server.js") });
+// Dateien der Web-App (Service Worker, Symbole) liegen neben dem gebündelten Server
+const kopiereDateien = (ziel) => fs.cpSync(path.join(ROOT, "src", "lernen-dateien"), path.join(ziel, "lernen-dateien"), { recursive: true });
+kopiereDateien(path.join(ROOT, "dist"));
 
 if (process.argv.includes("--test")) {
   const out = path.join(ROOT, "dist-test");
   fs.rmSync(out, { recursive: true, force: true });
   const tests = fs.readdirSync(path.join(ROOT, "test")).filter((f) => f.endsWith(".test.js")).map((f) => path.join(ROOT, "test", f));
   await esbuild.build({ ...gemeinsam, entryPoints: tests, outdir: out, outExtension: { ".js": ".mjs" }, alias: { ...gemeinsam.alias, "@np-root": np } });
+  kopiereDateien(out);
 }
 console.log(`Gebaut mit Netzwerkplaner aus ${np}`);
