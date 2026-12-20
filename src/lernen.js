@@ -23,6 +23,32 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+
+const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
+const LERN_DATEIEN = {
+  "sw.js": ["text/javascript; charset=utf-8", { "Service-Worker-Allowed": "/lernen" }],
+  "manifest.webmanifest": ["application/manifest+json; charset=utf-8"],
+  "icon-192.png": ["image/png"],
+  "icon-512.png": ["image/png"],
+  "apple-touch-icon.png": ["image/png"],
+};
+const MANIFEST = {
+  name: "Prüfungsplaner",
+  short_name: "Prüfungsplaner",
+  description: "Lern-App für die Abschlussprüfung Fachkraft für Veranstaltungstechnik",
+  start_url: "/lernen",
+  scope: "/lernen",
+  display: "standalone",
+  background_color: "#121212",
+  theme_color: "#121212",
+  lang: "de",
+  icons: [
+    { src: "/lernen/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: "/lernen/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+  ],
+};
 
 export const LISTEN = ["state", "cards", "lessons", "materials", "days"];
 const TOKEN_TAGE = 90;
@@ -309,6 +335,18 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
 
   const behandle = async (req, res, url, p, { json, lesen, ip }) => {
+    // Dateien für die installierbare Web-App: Service Worker (offline), Manifest, Symbole mit Antje
+    if (p[0] === "lernen" && p.length === 2 && req.method === "GET" && LERN_DATEIEN[p[1]]) {
+      const [typ, extra] = LERN_DATEIEN[p[1]];
+      if (p[1] === "manifest.webmanifest") {
+        res.writeHead(200, { "Content-Type": typ, "Cache-Control": "no-cache" });
+        res.end(JSON.stringify(MANIFEST));
+        return true;
+      }
+      res.writeHead(200, { "Content-Type": typ, "Cache-Control": "no-cache", ...extra });
+      fs.createReadStream(path.join(LERN_DATEIEN_DIR, p[1])).pipe(res);
+      return true;
+    }
     if (p[0] === "lernen" && p.length === 1 && req.method === "GET") {
       const f = datei("app.html");
       if (!fs.existsSync(f)) {

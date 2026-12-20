@@ -265,3 +265,22 @@ test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten
     assert.equal(b.schwierigkeit, undefined);
   } finally { await u.ende(); }
 });
+
+test("Web-App offline: Service Worker, Manifest und Antje-Symbole ohne Anmeldung", async () => {
+  const u = await umgebung({}, { authToken: "lan-token" });
+  try {
+    const port = (await u.req("/lernen/manifest.webmanifest")).status;
+    assert.equal(port, 200);
+    const m = (await u.req("/lernen/manifest.webmanifest")).body;
+    assert.equal(m.start_url, "/lernen");
+    assert.equal(m.display, "standalone");
+    assert.ok(m.icons.length >= 2);
+    const sw = await u.req("/lernen/sw.js");
+    assert.equal(sw.status, 200);
+    assert.match(sw.body, /addEventListener\("fetch"/);
+    assert.equal((await u.req("/lernen/icon-192.png")).status, 200);
+    assert.equal((await u.req("/lernen/gibtsnicht.js")).status, 401);
+  } finally {
+    await u.ende();
+  }
+});

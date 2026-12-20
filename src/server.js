@@ -15,6 +15,7 @@
 //
 // Prüfungsplaner (Lern-App), siehe lernen.js:
 // GET /lernen                             Web-App
+// GET /lernen/sw.js, manifest.webmanifest, icon-*.png   offline und installierbar (Antje-Symbol)
 // /api/lernen/...                         Konten, Aufgaben, Lernstand, Meldungen
 //
 // Zugriff: optional AUTH_TOKEN für alles außer /health und /lernen (Authorization: Bearer …, im WS-hello als token).
