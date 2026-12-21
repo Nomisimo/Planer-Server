@@ -12,6 +12,7 @@
 //   verlauf.jsonl          jede freigegebene Änderung mit altem und neuem Wert
 //   kalibrierung.json      { aufgabe: { d, n, zeiten: [...] } }  anonym, ohne Konto (Schwierigkeit je Aufgabe)
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
+//   moodle-konten.json     Zugänge zu Moodle je Konto, siehe moodle.js (nicht in Sicherungen)
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen)
 //   vor-import/<zeit>/     Stand vor dem Einspielen einer Sicherung (Umzug von einem anderen Server)
@@ -28,6 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { erstelleMoodle } from "./moodle.js";
 import { erstellePool, wertGleich } from "./lernen-pool.js";
 
 
@@ -175,7 +177,7 @@ function einstellungenMischen(ziel, quelle) {
   return out;
 }
 
-export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) => {
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "" }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
   fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
@@ -313,6 +315,15 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
 
   // ---- Inhalte: Moodle-Links und Lexikon-Einträge ----
   const inhaltDatei = (name) => path.join(dir, "inhalte", `${name}.json`);
+
+  // ---- Moodle-Konten und Dateien (moodle.js) ----
+  // Adressen, aus denen sich die Moodle der Schule ergibt: Kurs-Links zuerst, dann Quellen der Aufgaben
+  const moodleLinks = function* () {
+    const i = lies(inhaltDatei("moodle"), {}).inhalt || {};
+    for (const teil of [i.faecher, i.themen]) for (const liste of Object.values(teil || {})) for (const l of Array.isArray(liste) ? liste : []) yield l && l.url;
+    for (const a of Object.values(bank.aufgaben)) for (const l of String(a.quelle || "").match(/https:\/\/[^\s<>"]+/g) || []) if (/moodle|\/pluginfile\.php\//i.test(a.quelle)) yield l;
+  };
+  const moodle = erstelleMoodle({ dir, basisUrl: moodleUrl, links: moodleLinks });
   const inhaltLesen = (name) => lies(inhaltDatei(name), null);
   const inhaltText = (inhalt, k) => {
     if (!inhalt || typeof inhalt !== "object" || Array.isArray(inhalt)) throw fehler(400, "inhalt muss ein Objekt sein");
@@ -660,6 +671,12 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       if (r.length === 3 && r[2] === "ablehnen" && m === "POST") return json(res, 200, pool.ablehnen(r[1], (await lesen(req)) || {}, k)), true;
     }
 
+    // Eigenes Moodle-Konto verbinden und Dateien daraus öffnen
+    if (r[0] === "moodle") {
+      if (!darfMoodle(k)) throw fehler(403, "Moodle ist für dein Konto nicht freigeschaltet");
+      if (await moodle.behandle(req, res, r.slice(1), k, { json, lesen })) return true;
+    }
+
     // Verlauf: /verlauf (alles, neueste zuerst), /verlauf/aufgabe/<id>, /verlauf/lexikon/<id>, /verlauf/moodle
     if (r[0] === "verlauf" && m === "GET") {
       admin(k);
@@ -685,7 +702,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
           if (z.rolle === "admin" && b.rolle !== "admin" && konten.filter((x) => x.rolle === "admin").length < 2) throw fehler(409, "Der letzte Admin bleibt Admin");
           z.rolle = b.rolle;
         }
-        if (b.moodle !== undefined) { if (b.moodle) z.moodle = true; else delete z.moodle; }
+        if (b.moodle !== undefined) { if (b.moodle) z.moodle = true; else delete z.moodle; if (!darfMoodle(z)) moodle.trennen(z.id); }
         if (b.passwort !== undefined) {
           if (!passwortOk(b.passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
           z.salt = crypto.randomBytes(16).toString("hex");
@@ -704,6 +721,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         for (const [id, b] of Object.entries(bewertungen)) { delete b[z.id]; if (!Object.keys(b).length) delete bewertungen[id]; }
         sichereBewertungen();
         fs.rmSync(fortschrittDatei(z.id), { force: true });
+        moodle.trennen(z.id);
         sichereKonten(); sichereTokens();
         return json(res, 200, { ok: true }), true;
       }

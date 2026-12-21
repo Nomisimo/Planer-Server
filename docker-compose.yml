@@ -11,4 +11,6 @@ services:
       # Prüfungsplaner (Lern-App): erster Admin, nur beim allerersten Start ohne Konten
       # - LERN_ADMIN_NAME=Momo
       # - LERN_ADMIN_PASSWORT=bitte-aendern
+      # Prüfungsplaner: Adresse eurer Moodle, nur nötig, wenn der Server sie nicht aus den Links erkennt
+      # - MOODLE_URL=https://moodle.schule.de
     restart: unless-stopped
