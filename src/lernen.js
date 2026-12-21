@@ -734,5 +734,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     return true;
   };
 
-  return { behandle, kontoAnlegen };
+  // Für /health: ist die Web-App (app.html) schon hochgeladen?
+  const status = () => ({ pfad: "/lernen", app: fs.existsSync(datei("app.html")) });
+
+  return { behandle, kontoAnlegen, status };
 };

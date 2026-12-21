@@ -327,5 +327,12 @@ test("/health nennt die Server-Version aus package.json, auch mit Token", async 
     assert.equal(h.version, pkg.version);
     assert.match(h.version, /^\d+\.\d+\.\d+/);
     assert.deepEqual(h.apps, ["netzwerkplaner", "stromplaner"]);
+    // Prüfungsplaner ist ein eigener Dienst ohne Sitzungen; app zeigt, ob die Web-App schon hochgeladen ist
+    assert.deepEqual(h.dienste, { pruefungsplaner: { pfad: "/lernen", app: false } });
+    fs.mkdirSync(path.join(u.dataDir, "lernen"), { recursive: true });
+    fs.writeFileSync(path.join(u.dataDir, "lernen", "app.html"), "<!doctype html>");
+    const h2 = await (await fetch(`http://127.0.0.1:${u.srv.port}/health`)).json();
+    assert.deepEqual(h2.dienste, { pruefungsplaner: { pfad: "/lernen", app: true } });
+    assert.equal((await fetch(`http://127.0.0.1:${u.srv.port}/lernen`)).status, 200);
   } finally { await u.ende(); }
 });
