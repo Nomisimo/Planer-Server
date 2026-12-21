@@ -1,6 +1,6 @@
 {
   "name": "planer-server",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "Gemeinsamer Echtzeit-Server für Netzwerkplaner und Stromplaner: eigene Sitzungen je App, Operationen mit Versionsnummer",
   "type": "module",
