@@ -74,6 +74,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
 | `GET /api/lernen/inhalte/:name`, `PUT …` | `moodle` (Kurs-Links) und `nachschlagewerk`: lesen alle Angemeldeten, `PUT { inhalt }` nur Admins. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
+| `GET /api/lernen/sicherung` | Admin: alles vom Prüfungsplaner als eine Datei (Konten mit Passwort-Hashes, Aufgaben, Lernstände, Sterne, Meldungen, Kalibrierung, Moodle-Links, Lexikon). Ohne Anmelde-Tokens und ohne Web-App |
+| `POST /api/lernen/sicherung` | Admin: Sicherung einspielen, z. B. beim Umzug auf einen anderen Server. **Ersetzt** alle Prüfungsplaner-Daten; der alte Stand bleibt in `DATA_DIR/lernen/vor-import/<zeit>/`. Bis 200 MB, ein Reverse-Proxy davor braucht ein passendes Limit (nginx `client_max_body_size`) |
 
 ## Einbinden in eine App
 

@@ -288,3 +288,56 @@ test("Web-App offline: Service Worker, Manifest und Antje-Symbole ohne Anmeldung
     await u.ende();
   }
 });
+
+test("Sicherung: Admin zieht alles auf einen anderen Server um, alter Stand bleibt als Kopie", async () => {
+  const a = await umgebung();
+  const b = await umgebung({ adminName: "Neu", adminPasswort: "anderes-123" });
+  try {
+    const admin = await a.anmelden("Momo", "geheim-123");
+    await a.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    const lea = await a.anmelden("Lea", "lernen-123");
+    await a.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "u1", type: "card", q: "Frage?", a: "Antwort" }] }, lea);
+    await a.post("/api/lernen/aufgaben/u1/bewertung", { sterne: 4 }, lea);
+    await a.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "state", id: "u1", wert: { box: 3 } }] }, lea);
+    await a.post("/api/lernen/meldungen", { aufgabe: "u1", text: "Tippfehler" }, lea);
+    await a.post("/api/lernen/inhalte/moodle", { inhalt: { kurse: [1] } }, admin, "PUT");
+
+    // Nur Admins
+    assert.equal((await a.req("/api/lernen/sicherung", { token: lea })).status, 403);
+    const s = (await a.req("/api/lernen/sicherung", { token: admin })).body;
+    assert.equal(s.format, "pruefungsplaner-sicherung");
+    assert.equal(s.konten.length, 2);
+    assert.equal(s.tokens, undefined);
+
+    const neu = await b.anmelden("Neu", "anderes-123");
+    assert.equal((await b.post("/api/lernen/sicherung", { format: "etwas" }, neu)).status, 400);
+    assert.equal((await b.post("/api/lernen/sicherung", { ...s, konten: s.konten.map((k) => ({ ...k, rolle: "lernen" })) }, neu)).status, 400);
+    const r = await b.post("/api/lernen/sicherung", s, neu);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.konten, 2);
+    assert.equal(r.body.aufgaben, 1);
+    assert.equal(r.body.abgemeldet, true);
+    assert.ok(fs.existsSync(path.join(b.dataDir, "lernen", r.body.alterStand, "konten.json")));
+
+    // Das alte Konto des Ziels ist weg, die umgezogenen melden sich mit ihren alten Passwörtern an
+    assert.equal((await b.req("/api/lernen/ich", { token: neu })).status, 401);
+    assert.equal((await b.post("/api/lernen/anmelden", { name: "Neu", passwort: "anderes-123" })).status, 401);
+    const lea2 = await b.anmelden("Lea", "lernen-123");
+    assert.ok(lea2);
+    const auf = (await b.req("/api/lernen/aufgaben", { token: lea2 })).body;
+    assert.equal(auf.aufgaben[0].von, "Lea");
+    assert.equal(auf.aufgaben[0].sterne, 4);
+    assert.deepEqual(auf.meineSterne, { u1: 4 });
+    assert.deepEqual((await b.req("/api/lernen/fortschritt", { token: lea2 })).body.lists.state.u1, { box: 3, id: "u1" });
+    const admin2 = await b.anmelden("Momo", "geheim-123");
+    assert.equal((await b.req("/api/lernen/meldungen", { token: admin2 })).body.length, 1);
+    assert.deepEqual((await b.req("/api/lernen/inhalte/moodle", { token: lea2 })).body.inhalt, { kurse: [1] });
+    // Lea darf ihre Aufgabe weiter ändern
+    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "Neue Antwort" } }, lea2, "PUT")).status, 200);
+
+    // Übersteht einen Neustart
+    await b.neustart();
+    assert.equal((await b.req("/api/lernen/ich", { token: lea2 })).status, 200);
+    assert.equal((await b.req("/api/lernen/fortschritt", { token: lea2 })).body.lists.state.u1.box, 3);
+  } finally { await a.ende(); await b.ende(); }
+});

@@ -43,9 +43,9 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(body));
   };
-  const lesen = (req) => new Promise((resolve, reject) => {
+  const lesen = (req, max = MAX_BODY) => new Promise((resolve, reject) => {
     let n = 0; const teile = [];
-    req.on("data", (c) => { n += c.length; if (n > MAX_BODY) { reject(Object.assign(new Error("Zu groß"), { status: 413 })); req.destroy(); } else teile.push(c); });
+    req.on("data", (c) => { n += c.length; if (n > max) { reject(Object.assign(new Error("Zu groß"), { status: 413 })); req.destroy(); } else teile.push(c); });
     req.on("end", () => { try { resolve(teile.length ? JSON.parse(Buffer.concat(teile)) : null); } catch { reject(Object.assign(new Error("Kein JSON"), { status: 400 })); } });
     req.on("error", reject);
   });

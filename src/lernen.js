@@ -12,6 +12,7 @@
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen)
+//   vor-import/<zeit>/     Stand vor dem Einspielen einer Sicherung (Umzug von einem anderen Server)
 //
 // Anmeldung: POST /api/lernen/anmelden → Token, danach Authorization: Bearer <token>.
 // Konten legt nur ein Admin an. Den ersten Admin legt der Server beim Start aus
@@ -57,6 +58,10 @@ const MAX_KORREKTUREN = 1000;
 const MAX_INHALT = 5 * 1024 * 1024;
 const INHALTE = ["moodle", "nachschlagewerk"];
 const FEHLVERSUCHE = 10; // je IP in 15 Minuten
+export const SICHERUNG_FORMAT = "pruefungsplaner-sicherung";
+const MAX_SICHERUNG = 200 * 1024 * 1024;
+// Diese Verwaltungsfelder einer Aufgabe wandern bei einer Sicherung mit (Version, Autor, verborgen …).
+const META = ["version", "geaendert", "geaendertVon", "von", "vonId", "verborgen"];
 
 const atomar = (file, text) => {
   const tmp = `${file}.${process.pid}.tmp`;
@@ -337,6 +342,132 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     return f.rev;
   };
 
+  // ---- Sicherung: alles vom Prüfungsplaner, um auf einen anderen Server umzuziehen ----
+  // Enthält Konten mit Passwort-Hashes (alle melden sich danach mit ihrem alten Passwort an),
+  // aber keine Tokens und nicht die Web-App selbst.
+  const inhaltDatei = (name) => path.join(dir, "inhalte", `${name}.json`);
+  const sicherungErstellen = (k) => {
+    const fort = {};
+    for (const kt of konten) {
+      const f = cache.get(kt.id) || lies(fortschrittDatei(kt.id), null);
+      if (f) fort[kt.id] = f;
+    }
+    const inhalte = {};
+    for (const name of INHALTE) { const i = lies(inhaltDatei(name), null); if (i && i.inhalt) inhalte[name] = i; }
+    return {
+      format: SICHERUNG_FORMAT, version: 1, erstellt: new Date().toISOString(), von: k.name,
+      konten, aufgaben: bank, bewertungen, meldungen, kalibrierung, inhalte, fortschritt: fort,
+    };
+  };
+
+  const pruefeSicherung = (s) => {
+    if (!s || typeof s !== "object" || s.format !== SICHERUNG_FORMAT) throw fehler(400, "Das ist keine Sicherung vom Prüfungsplaner");
+    if (s.version !== 1) throw fehler(400, `Sicherung Version ${s.version} kennt dieser Server nicht`);
+    if (!Array.isArray(s.konten) || !s.konten.length) throw fehler(400, "Die Sicherung enthält keine Konten");
+    const ids = new Set(), namen = new Set();
+    const neueKonten = s.konten.map((x) => {
+      if (!x || typeof x.id !== "string" || !ID.test(x.id) || !nameOk(x.name) || !["admin", "lernen"].includes(x.rolle)
+        || typeof x.salt !== "string" || !/^[0-9a-f]{16,128}$/.test(x.salt) || typeof x.hash !== "string" || !/^[0-9a-f]{128}$/.test(x.hash)) {
+        throw fehler(400, `Konto ${x && x.name ? `„${x.name}“` : ""} in der Sicherung ist ungültig`);
+      }
+      const n = x.name.trim().toLowerCase();
+      if (ids.has(x.id) || namen.has(n)) throw fehler(400, `Konto „${x.name}“ steht doppelt in der Sicherung`);
+      ids.add(x.id); namen.add(n);
+      return { id: x.id, name: x.name.trim(), rolle: x.rolle, salt: x.salt, hash: x.hash, erstellt: String(x.erstellt || new Date().toISOString()) };
+    });
+    if (!neueKonten.some((x) => x.rolle === "admin")) throw fehler(400, "Die Sicherung enthält keinen Admin");
+
+    const roh = s.aufgaben && typeof s.aufgaben === "object" ? s.aufgaben : {};
+    const aufgaben = {}, fehlerhaft = [];
+    for (const [id, a] of Object.entries(roh.aufgaben && typeof roh.aufgaben === "object" ? roh.aufgaben : {})) {
+      if (!ID.test(id)) { fehlerhaft.push(id); continue; }
+      try {
+        const sauber = saubereAufgabe(a);
+        const meta = {};
+        for (const f of META) if (a[f] !== undefined && a[f] !== null) meta[f] = a[f];
+        meta.version = Number.isInteger(meta.version) && meta.version > 0 ? meta.version : 1;
+        aufgaben[id] = { ...sauber, id, ...meta };
+      } catch { fehlerhaft.push(id); }
+    }
+    const neueBank = {
+      stand: (Number.isInteger(roh.stand) ? roh.stand : 0) + 1,
+      aufgaben,
+      korrekturen: Array.isArray(roh.korrekturen) ? roh.korrekturen.filter((x) => x && typeof x === "object").slice(-MAX_KORREKTUREN) : [],
+    };
+
+    const neueBewertungen = {};
+    for (const [id, b] of Object.entries(s.bewertungen && typeof s.bewertungen === "object" ? s.bewertungen : {})) {
+      if (!aufgaben[id] || !b || typeof b !== "object") continue;
+      const gut = Object.entries(b).filter(([kid, n]) => ids.has(kid) && Number.isInteger(n) && n >= 1 && n <= 5);
+      if (gut.length) neueBewertungen[id] = Object.fromEntries(gut);
+    }
+    const neueKalibrierung = {};
+    for (const [id, c] of Object.entries(s.kalibrierung && typeof s.kalibrierung === "object" ? s.kalibrierung : {})) {
+      if (!aufgaben[id] || !c || !Number.isFinite(c.d) || !Number.isInteger(c.n)) continue;
+      neueKalibrierung[id] = { d: c.d, n: c.n, zeiten: Array.isArray(c.zeiten) ? c.zeiten.filter(Number.isFinite).slice(-31) : [] };
+    }
+    const neueMeldungen = Array.isArray(s.meldungen) ? s.meldungen.filter((m) => m && typeof m === "object" && typeof m.id === "string" && typeof m.aufgabe === "string").slice(-2000) : [];
+    const neueInhalte = {};
+    for (const name of INHALTE) {
+      const i = s.inhalte && s.inhalte[name];
+      if (i && i.inhalt && typeof i.inhalt === "object" && !Array.isArray(i.inhalt)) neueInhalte[name] = i;
+    }
+    const neuerFortschritt = {};
+    for (const [kid, f] of Object.entries(s.fortschritt && typeof s.fortschritt === "object" ? s.fortschritt : {})) {
+      if (!ids.has(kid) || !f || typeof f !== "object") continue;
+      neuerFortschritt[kid] = {
+        rev: (Number.isInteger(f.rev) ? f.rev : 0) + 1,
+        settings: f.settings && typeof f.settings === "object" ? f.settings : {},
+        lists: Object.fromEntries(LISTEN.map((l) => [l, f.lists && f.lists[l] && typeof f.lists[l] === "object" ? f.lists[l] : {}])),
+      };
+    }
+    return { konten: neueKonten, bank: neueBank, bewertungen: neueBewertungen, kalibrierung: neueKalibrierung, meldungen: neueMeldungen, inhalte: neueInhalte, fortschritt: neuerFortschritt, fehlerhaft };
+  };
+
+  // Ersetzt alle Daten des Prüfungsplaners. Der alte Stand kommt vorher nach vor-import/<zeit>/.
+  const sicherungEinspielen = (s, k) => {
+    const neu = pruefeSicherung(s);
+    const zeit = new Date().toISOString().replace(/[:.]/g, "-");
+    const alt = path.join(dir, "vor-import", zeit);
+    fs.mkdirSync(alt, { recursive: true });
+    for (const n of ["konten.json", "aufgaben.json", "bewertungen.json", "meldungen.json", "kalibrierung.json", "inhalte", "fortschritt"]) {
+      if (fs.existsSync(datei(n))) fs.cpSync(datei(n), path.join(alt, n), { recursive: true });
+    }
+
+    konten = neu.konten;
+    bank = neu.bank;
+    meldungen = neu.meldungen;
+    for (const id of Object.keys(bewertungen)) delete bewertungen[id];
+    Object.assign(bewertungen, neu.bewertungen);
+    for (const id of Object.keys(kalibrierung)) delete kalibrierung[id];
+    Object.assign(kalibrierung, neu.kalibrierung);
+    if (kalibTimer) { clearTimeout(kalibTimer); kalibTimer = null; }
+
+    cache.clear();
+    fs.rmSync(path.join(dir, "fortschritt"), { recursive: true, force: true });
+    fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
+    for (const [kid, f] of Object.entries(neu.fortschritt)) atomar(fortschrittDatei(kid), JSON.stringify(f));
+    for (const name of INHALTE) {
+      if (neu.inhalte[name]) atomar(inhaltDatei(name), JSON.stringify(neu.inhalte[name]));
+      else fs.rmSync(inhaltDatei(name), { force: true });
+    }
+    // Anmeldungen bleiben nur für Konten, die es weiterhin gibt
+    for (const [h, t] of Object.entries(tokens)) if (!konten.some((x) => x.id === t.konto)) delete tokens[h];
+
+    sichereKonten(); sichereTokens(); sichereBank(); sichereMeldungen(); sichereBewertungen();
+    atomar(datei("kalibrierung.json"), JSON.stringify(kalibrierung));
+    console.log(`Lernen: Sicherung von „${s.von || "?"}“ eingespielt durch ${k.name}, alter Stand in vor-import/${zeit}`);
+    return {
+      ok: true,
+      konten: konten.length,
+      aufgaben: Object.keys(bank.aufgaben).length,
+      fortschritt: Object.keys(neu.fortschritt).length,
+      fehlerhaft: neu.fehlerhaft,
+      alterStand: `vor-import/${zeit}`,
+      abgemeldet: !konten.some((x) => x.id === k.id),
+    };
+  };
+
   // ---- HTTP ----
   const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
 
@@ -491,6 +622,12 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         atomar(f, text);
         return json(res, 200, { ok: true, bytes: Buffer.byteLength(text) }), true;
       }
+    }
+
+    if (r[0] === "sicherung" && r.length === 1) {
+      admin(k);
+      if (m === "GET") return json(res, 200, sicherungErstellen(k)), true;
+      if (m === "POST") return json(res, 200, sicherungEinspielen(await lesen(req, MAX_SICHERUNG), k)), true;
     }
 
     if (r[0] === "app" && r.length === 1 && m === "PUT") {
