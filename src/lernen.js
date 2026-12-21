@@ -75,7 +75,7 @@ const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
@@ -93,6 +93,12 @@ const saubereAufgabe = (a) => {
     });
     out.options = [...new Set([...out.felder.map((x) => x.a), ...(Array.isArray(out.options) ? out.options.map((o) => String(o).slice(0, 60)) : [])])].slice(0, 18);
   } else delete out.felder;
+  // Verweise ins Lexikon (App 0.8.0) und Rechenweg (App 0.8.2): nur kurze Schlüssel
+  if (out.lexikon !== undefined) {
+    out.lexikon = Array.isArray(out.lexikon) ? [...new Set(out.lexikon.filter((x) => typeof x === "string" && /^[\w.-]{1,80}$/.test(x)))].slice(0, 20) : [];
+    if (!out.lexikon.length) delete out.lexikon;
+  }
+  if (out.rechenweg !== undefined && !(typeof out.rechenweg === "string" && /^[a-z0-9-]{1,40}$/.test(out.rechenweg))) delete out.rechenweg;
   if (!out.q || !out.a) throw fehler(400, "Frage und Lösung sind Pflicht");
   if (out.type === "mc" && (!Array.isArray(out.options) || out.options.length < 2)) throw fehler(400, "Multiple Choice braucht mindestens zwei Antworten");
   if (out.type === "mc") out.options[0] = String(out.a);

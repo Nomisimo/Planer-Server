@@ -240,8 +240,8 @@ test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten
   try {
     const admin = await u.anmelden("Momo", "geheim-123");
     await u.post("/api/lernen/aufgaben/import", { aufgaben: [
-      { id: "k1", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "M = ?", a: "F · a", niveau: 3, varianten: [{ q: "Wie rechnet man das Moment?" }] },
-      { id: "k2", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "Einheit?", a: "Nm" },
+      { id: "k1", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "M = ?", a: "F · a", niveau: 3, varianten: [{ q: "Wie rechnet man das Moment?" }], rechenweg: "hebel", lexikon: ["drehmoment", "drehmoment", 7] },
+      { id: "k2", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "Einheit?", a: "Nm", rechenweg: "<b>", lexikon: "x" },
     ] }, admin);
     const leicht = Array.from({ length: 6 }, () => ({ aufgabe: "k2", q: 1, sek: 8, elo: 1000, start: 900 }));
     const schwer = Array.from({ length: 6 }, (_, i) => ({ aufgabe: "k1", q: i ? 0 : 0.85, sek: 40, elo: 1000, start: 1100 }));
@@ -253,6 +253,10 @@ test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten
     assert.equal(a.k2.antworten, 6);
     assert.equal(a.k1.niveau, 3);
     assert.equal(a.k1.varianten[0].q, "Wie rechnet man das Moment?");
+    assert.equal(a.k1.rechenweg, "hebel");
+    assert.deepEqual(a.k1.lexikon, ["drehmoment"]);
+    assert.equal(a.k2.rechenweg, undefined);
+    assert.equal(a.k2.lexikon, undefined);
     assert.equal((await u.post("/api/lernen/kalibrierung", { antworten: "x" }, admin)).status, 400);
     assert.equal((await u.post("/api/lernen/kalibrierung", { antworten: [] })).status, 401);
     // Datei enthält keine Konten
