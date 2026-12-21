@@ -410,3 +410,21 @@ test("Teil-Sicherung ohne Passwörter (alter Server): neue Konten brauchen ein S
     assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "B" } }, lea, "PUT")).status, 200);
   } finally { await b.ende(); }
 });
+
+test("Zusammenführen: XP und Flamme gehen nicht verloren, wenn das Ziel schon Einstellungen hat", async () => {
+  const b = await umgebung({ adminName: "Neu", adminPasswort: "anderes-123" });
+  try {
+    const neu = await b.anmelden("Neu", "anderes-123");
+    const ich = (await b.req("/api/lernen/ich", { token: neu })).body.konto;
+    await b.post("/api/lernen/fortschritt", { aenderungen: [], settings: { haftung: true, gamification: { xp: 20, streak: 1, lastStreakDate: "2026-12-21", xpTage: { "2026-12-21": 20 } } } }, neu);
+    const s = {
+      format: "pruefungsplaner-sicherung", version: 1, konten: [{ id: "kalt", name: "Momo", rolle: "admin" }], aufgaben: {},
+      fortschritt: { kalt: { rev: 9, settings: { examDay: "2027-05-01", gamification: { xp: 4000, streak: 9, lastStreakDate: "2026-12-20", bestCombo: 12, xpTage: { "2026-12-20": 70 } } }, lists: {} } },
+    };
+    assert.equal((await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { kalt: ich.id } }, neu)).status, 200);
+    const st = (await b.req("/api/lernen/fortschritt", { token: neu })).body.settings;
+    assert.equal(st.haftung, true);
+    assert.equal(st.examDay, "2027-05-01");
+    assert.deepEqual([st.gamification.xp, st.gamification.streak, st.gamification.lastStreakDate, st.gamification.bestCombo], [4020, 10, "2026-12-21", 12]);
+  } finally { await b.ende(); }
+});
