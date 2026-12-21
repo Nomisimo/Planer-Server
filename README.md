@@ -60,6 +60,25 @@ Der Server hält für den [Prüfungsplaner](https://github.com/Nomisimo/Klausurp
 - **Moodle-Konto** (`src/moodle.js`): Freigeschaltete Konten verbinden einmal ihr eigenes Moodle-Konto und öffnen Dateien daraus in der App. Der Server nutzt dafür den App-Zugang von Moodle (`login/token.php`, muss dort eingeschaltet sein), reicht das Passwort nur durch und speichert den Zugangsschlüssel in `moodle-konten.json`, unverschlüsselt und nur für den Server lesbar. Er steht nicht in Sicherungen. Beim Umzug verbindet jede Person ihr Konto neu.
 - **Web-App** unter `GET /lernen`. Ein Admin lädt die aktuelle Version in der App unter „Verwaltung“ hoch, oder die gebaute `pruefungsplaner.html` als `DATA_DIR/lernen/app.html` ablegen.
 
+### Anmeldung über Zitadel (optional)
+
+Statt Name und Passwort können sich alle Konten einer [Zitadel](https://zitadel.com)-Instanz anmelden (OpenID Connect mit PKCE, `src/zitadel.js`). In Zitadel eine App vom Typ *Web*, Authentifizierung *PKCE* (ohne Geheimnis) anlegen, Weiterleitung `<OEFFENTLICHE_URL>/lernen/callback`, und „Benutzerinformationen im ID-Token“ einschalten.
+
+| Variable | Zweck |
+|---|---|
+| `ZITADEL_ISSUER` | z. B. `https://auth.example.org` |
+| `ZITADEL_CLIENT_ID` | Client-ID der App |
+| `OEFFENTLICHE_URL` | Adresse des Servers von außen, z. B. `https://planer.example.org` |
+| `ZITADEL_ORG` | optional: nur Konten dieser Organisation |
+| `ZITADEL_ADMINS` | optional: Zitadel-Nutzer-IDs (Komma), die Admin werden |
+| `ZITADEL_TOKEN_TAGE` | Gültigkeit der Anmeldung, Standard 7 (danach geht es ohne Eingabe neu über Zitadel, solange die Zitadel-Sitzung läuft) |
+| `ZITADEL_KNOPF` | Text des Anmelde-Knopfs |
+| `ZITADEL_APP_RUECKWEG` | Rücksprung in die Android-App, Standard `dev.pruefungsplaner://anmeldung` |
+
+Ist das gesetzt, leitet `/lernen` ohne Anmeldung direkt zu Zitadel weiter und zeigt einen Knopf zum Anmelden. Das Konto hängt an der festen Zitadel-Nummer und wird beim ersten Mal angelegt. Name und Passwort gehen weiter (`/lernen?passwort`, PC-App). Wer über Zitadel kam, kann in der App ein Passwort setzen (ohne altes) und sich damit auch in der PC-App anmelden.
+
+**Android-App:** Sie fragt `GET /lernen/app-info` und zeigt dann den Knopf. Er öffnet `/lernen/anmelden?app=<SHA-256 eines Geheimnisses der App>` im Browser; nach der Anmeldung springt `/lernen/callback` mit einem Einmal-Code zurück in die App (`ZITADEL_APP_RUECKWEG?code=…`), und die App tauscht Code und Geheimnis bei `POST /lernen/app-token` gegen ihr Token. Der Code gilt 2 Minuten und nur einmal; wer den Rücksprung abfängt, kann ohne das Geheimnis nichts damit anfangen. In Zitadel ist dafür nichts einzustellen.
+
 Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Klartext durchs Netz. `/lernen` und `/api/lernen/*` prüfen statt `AUTH_TOKEN` die eigenen Konten.
 
 | Weg | Zweck |

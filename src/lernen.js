@@ -31,6 +31,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { erstelleMoodle } from "./moodle.js";
 import { erstellePool, wertGleich } from "./lernen-pool.js";
+import { erstelleZitadel } from "./zitadel.js";
 
 
 const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
@@ -177,7 +178,7 @@ function einstellungenMischen(ziel, quelle) {
   return out;
 }
 
-export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "" }) => {
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
   fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
@@ -226,6 +227,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   sichereTokens();
 
   const pruefePasswort = (k, passwort) => {
+    if (!k.hash) return false; // Konto aus Zitadel ohne eigenes Passwort
     const a = Buffer.from(hashe(passwort, k.salt), "hex");
     const b = Buffer.from(k.hash, "hex");
     return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -241,11 +243,36 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       throw fehler(401, "Name oder Passwort falsch");
     }
     fehlversuche.delete(ip);
+    return tokenFuer(k, TOKEN_TAGE);
+  };
+
+  const tokenFuer = (k, tage) => {
     const token = crypto.randomBytes(32).toString("base64url");
-    tokens[sha(token)] = { konto: k.id, bis: jetzt + TOKEN_TAGE * 86400_000 };
+    tokens[sha(token)] = { konto: k.id, bis: Date.now() + tage * 86400_000 };
     sichereTokens();
     return { token, konto: oeffentlich(k) };
   };
+
+  // Anmeldung über Zitadel: Konto hängt an der festen Zitadel-Nummer (sub), nicht am Namen.
+  // Neue Konten bekommen den Zitadel-Benutzernamen (bei Gleichstand mit Zusatz). Admin wird, wer in
+  // ZITADEL_ADMINS steht; zurückgestuft wird dabei nie (das geht in der App unter Verwaltung).
+  const zitadelKonto = ({ sub, name, admin, tage }) => {
+    let k = konten.find((x) => x.zitadel === sub);
+    if (!k) {
+      const basis = (String(name).replace(/[^\p{L}\p{N}._ -]/gu, "").trim().slice(0, 32) || "Konto").padEnd(2, "_");
+      let n = basis;
+      for (let i = 2; konten.some((x) => x.name.toLowerCase() === n.toLowerCase()); i++) n = `${basis} ${i}`;
+      k = { id: neueId("k"), name: n, rolle: admin ? "admin" : "lernen", zitadel: sub, erstellt: new Date().toISOString() };
+      konten.push(k);
+      sichereKonten();
+      console.log(`Lernen: Konto „${n}“ über Zitadel angelegt`);
+    } else if (admin && k.rolle !== "admin") {
+      k.rolle = "admin";
+      sichereKonten();
+    }
+    return tokenFuer(k, tage);
+  };
+  const zitadel = zitadelCfg ? erstelleZitadel(zitadelCfg, { zitadelKonto, ...(holen ? { holen } : {}) }) : null;
 
   const kontoAus = (req) => {
     const t = (req.headers.authorization || "").replace(/^Bearer /, "");
@@ -399,7 +426,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       if (ids.has(x.id) || namen.has(n)) throw fehler(400, `Konto „${x.name}“ steht doppelt in der Sicherung`);
       ids.add(x.id); namen.add(n);
       // Ohne Hash: Teil-Sicherung aus einer älteren Server-Version (dort lassen sich Passwörter nicht auslesen)
-      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.moodle === true ? { moodle: true } : {}), ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
+      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.moodle === true ? { moodle: true } : {}), ...(typeof x.zitadel === "string" && /^[0-9A-Za-z_-]{1,64}$/.test(x.zitadel) ? { zitadel: x.zitadel } : {}), ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
     });
 
     const roh = s.aufgaben && typeof s.aufgaben === "object" ? s.aufgaben : {};
@@ -592,6 +619,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
 
   const behandle = async (req, res, url, p, { json, lesen, ip }) => {
+    if (zitadel && (await zitadel.behandle(req, res, url, p, { json, lesen }))) return true;
     // Dateien für die installierbare Web-App: Service Worker (offline), Manifest, Symbole mit Antje
     if (p[0] === "lernen" && p.length === 2 && req.method === "GET" && LERN_DATEIEN[p[1]]) {
       const [typ, extra] = LERN_DATEIEN[p[1]];
@@ -612,7 +640,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
         return true;
       }
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
-      fs.createReadStream(f).pipe(res);
+      if (!zitadel) return fs.createReadStream(f).pipe(res), true;
+      // Mit Zitadel: Anmelde-Skript direkt hinter <head>
+      res.end(fs.readFileSync(f, "utf8").replace(/<head[^>]*>/i, (h) => h + zitadel.kopf));
       return true;
     }
     if (p[0] !== "api" || p[1] !== "lernen") return false;
@@ -632,7 +662,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true }), true;
     if (r[0] === "passwort" && m === "POST") {
       const b = (await lesen(req)) || {};
-      if (!pruefePasswort(k, b.alt || "")) throw fehler(403, "Altes Passwort stimmt nicht");
+      // Wer über Zitadel kam und noch kein Passwort hat, setzt eins ohne altes (z. B. für die PC-App)
+      if (k.hash && !pruefePasswort(k, b.alt || "")) throw fehler(403, "Altes Passwort stimmt nicht");
       if (!passwortOk(b.neu)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
       k.salt = crypto.randomBytes(16).toString("hex");
       k.hash = hashe(b.neu, k.salt);
