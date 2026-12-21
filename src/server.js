@@ -28,6 +28,7 @@ import { Hub, PROTO } from "./hub.js";
 import { Store } from "./store.js";
 import { APPS } from "./apps/index.js";
 import { erstelleLernen } from "./lernen.js";
+import { version as VERSION } from "../package.json";
 
 const MAX_BODY = 20 * 1024 * 1024;
 
@@ -60,7 +61,7 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
     const url = new URL(req.url, "http://x");
     const p = url.pathname.split("/").filter(Boolean);
     try {
-      if (url.pathname === "/health") return json(res, 200, { ok: true, proto: PROTO, apps: Object.keys(APPS) });
+      if (url.pathname === "/health") return json(res, 200, { ok: true, version: VERSION, proto: PROTO, apps: Object.keys(APPS) });
       if (await lernen.behandle(req, res, url, p, { json, lesen, ip: ipOf(req) })) return;
       if (!hub.pruefeToken(bearer(req))) return json(res, 401, { error: "Unauthorized" });
 
@@ -152,7 +153,7 @@ if (process.argv[1] && /server\.(js|mjs|cjs)$/.test(process.argv[1]) && !process
   if (fehler) { console.error(fehler); process.exit(1); }
   const lernen = { adminName: process.env.LERN_ADMIN_NAME || "", adminPasswort: process.env.LERN_ADMIN_PASSWORT || "" };
   starteServer({ port, dataDir, authToken: process.env.AUTH_TOKEN || "", lernen, ...(leer >= 0 ? { leerBeendbarMs: leer * 3600_000 } : {}) }).then(({ stop }) => {
-    console.log(`Planer-Server läuft auf Port ${port}, Daten in ${dataDir}${process.env.AUTH_TOKEN ? ", Token aktiv" : ""}`);
+    console.log(`Planer-Server ${VERSION} läuft auf Port ${port}, Daten in ${dataDir}${process.env.AUTH_TOKEN ? ", Token aktiv" : ""}`);
     const ende = () => stop().then(() => process.exit(0));
     process.on("SIGTERM", ende);
     process.on("SIGINT", ende);
