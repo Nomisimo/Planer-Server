@@ -7,7 +7,9 @@
 //   tokens.json            { sha256(token): { konto, bis } }
 //   aufgaben.json          { stand, aufgaben: { id: { id, version, geaendert, verborgen?, ...Inhalt } }, korrekturen: [...] }
 //   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
-//   meldungen.json         [{ id, aufgabe, text, von, zeit, erledigt }]
+//   meldungen.json         Meldungen-Pool: Hinweise und eingereichte Änderungen (siehe lernen-pool.js)
+//   pool/<id>.json         Inhalt großer Einträge im Pool (Import-Dateien)
+//   verlauf.jsonl          jede freigegebene Änderung mit altem und neuem Wert
 //   kalibrierung.json      { aufgabe: { d, n, zeiten: [...] } }  anonym, ohne Konto (Schwierigkeit je Aufgabe)
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
@@ -18,13 +20,15 @@
 // Konten legt nur ein Admin an. Den ersten Admin legt der Server beim Start aus
 // LERN_ADMIN_NAME und LERN_ADMIN_PASSWORT an, solange es noch kein Konto gibt.
 //
-// Jede Person darf Aufgaben hochladen. Ändern und verbergen dürfen Admins und wer sie hochgeladen hat.
+// Aufgaben, Lexikon und Moodle-Links ändern nur Admins. Jede Änderung (auch die eines Admins) kommt erst in den
+// Meldungen-Pool und gilt, sobald ein Admin sie freigibt. Alle anderen melden Fehler, gern mit Korrekturvorschlag.
 // Korrektur einer Aufgabe: Version steigt und ein Eintrag kommt ins Korrektur-Log.
 // Die App setzt den Lernstand dieser Aufgabe auf 0 und zeigt einen Hinweis.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { erstellePool, wertGleich } from "./lernen-pool.js";
 
 
 const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
@@ -179,7 +183,6 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   let tokens = lies(datei("tokens.json"), {});
   const ab = lies(datei("aufgaben.json"), {});
   let bank = { stand: ab.stand || 0, aufgaben: ab.aufgaben || {}, korrekturen: ab.korrekturen || [] };
-  let meldungen = lies(datei("meldungen.json"), []);
   const bewertungen = lies(datei("bewertungen.json"), {});
   const sichereBewertungen = () => atomar(datei("bewertungen.json"), JSON.stringify(bewertungen));
   const kalibrierung = lies(datei("kalibrierung.json"), {});
@@ -195,7 +198,6 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   const sichereKonten = () => atomar(datei("konten.json"), JSON.stringify(konten, null, 2));
   const sichereTokens = () => atomar(datei("tokens.json"), JSON.stringify(tokens));
   const sichereBank = () => atomar(datei("aufgaben.json"), JSON.stringify(bank));
-  const sichereMeldungen = () => atomar(datei("meldungen.json"), JSON.stringify(meldungen, null, 1));
 
   const kontoAnlegen = ({ name, passwort, rolle = "lernen" }) => {
     if (!nameOk(name)) throw fehler(400, "Name: 2 bis 40 Zeichen, Buchstaben, Ziffern, Punkt, Strich, Leerzeichen");
@@ -298,81 +300,34 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     sichereBank();
     return aufgabenListe().find((a) => a.id === id);
   };
-  const darfAendern = (k, a) => k.rolle === "admin" || a.vonId === k.id;
-  const gleich = (a, b, felder = FELDER) => felder.every((f) => JSON.stringify(a[f]) === JSON.stringify(b[f]));
-  // Nur die Grafik geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
-  const GRAFIK = ["bild", "bildLoesung", "diagram", "dd"];
-  const nurGrafik = (a, b) => gleich(a, b, FELDER.filter((f) => !GRAFIK.includes(f)));
+  const gleich = (a, b, felder = FELDER) => felder.every((f) => wertGleich(a[f], b[f]));
+  // Nur Grafik, Quelle oder Verweise geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
+  const OHNE_INHALT = ["bild", "bildLoesung", "diagram", "dd", "quelle", "lexikon", "rechenweg", "niveau"];
+  const nurNebenbei = (a, b) => gleich(a, b, FELDER.filter((f) => !OHNE_INHALT.includes(f)));
   const logKorrektur = (a, notiz, k) => {
     bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
     if (bank.korrekturen.length > MAX_KORREKTUREN) bank.korrekturen = bank.korrekturen.slice(-MAX_KORREKTUREN);
   };
-  const aufgabeNeu = (roh, k) => {
-    const a = saubereAufgabe(roh);
-    const id = typeof roh.id === "string" && ID.test(roh.id) ? roh.id : neueId("s");
-    if (bank.aufgaben[id]) throw fehler(409, "Die Aufgaben-ID gibt es schon");
-    bank.stand++;
-    bank.aufgaben[id] = { ...a, id, version: 1, geaendert: new Date().toISOString(), von: k.name, vonId: k.id };
-    sichereBank();
-    return bank.aufgaben[id];
+
+  // ---- Inhalte: Moodle-Links und Lexikon-Einträge ----
+  const inhaltDatei = (name) => path.join(dir, "inhalte", `${name}.json`);
+  const inhaltLesen = (name) => lies(inhaltDatei(name), null);
+  const inhaltText = (inhalt, k) => {
+    if (!inhalt || typeof inhalt !== "object" || Array.isArray(inhalt)) throw fehler(400, "inhalt muss ein Objekt sein");
+    const text = JSON.stringify({ inhalt, geaendert: new Date().toISOString(), von: k ? k.name : "" });
+    if (Buffer.byteLength(text) > MAX_INHALT) throw fehler(413, "Inhalt zu groß");
+    return text;
   };
-  const aufgabeKorrigieren = (id, { aufgabe, notiz = "", zuruecksetzen = true }, k) => {
-    const alt = bank.aufgaben[id];
-    if (!alt) throw fehler(404, "Aufgabe nicht gefunden");
-    if (!darfAendern(k, alt)) throw fehler(403, "Nur Admins und wer die Aufgabe hochgeladen hat, dürfen sie ändern");
-    const a = saubereAufgabe({ ...alt, ...aufgabe });
-    bank.stand++;
-    const inhaltlich = zuruecksetzen && !nurGrafik(alt, a);
-    const neu = { ...alt, ...a, version: inhaltlich ? alt.version + 1 : alt.version, geaendert: new Date().toISOString(), geaendertVon: k.name };
-    for (const f of FELDER) if (a[f] === undefined) delete neu[f];
-    bank.aufgaben[id] = neu;
-    if (inhaltlich) { logKorrektur(neu, notiz, k); delete kalibrierung[id]; sichereKalibrierung(); }
-    sichereBank();
-    return neu;
-  };
-  const aufgabeVerbergen = (id, verborgen, k) => {
-    const a = bank.aufgaben[id];
-    if (!a) throw fehler(404, "Aufgabe nicht gefunden");
-    if (!darfAendern(k, a)) throw fehler(403, "Nur Admins und wer die Aufgabe hochgeladen hat, dürfen sie verbergen");
-    bank.stand++;
-    if (verborgen) a.verborgen = true; else delete a.verborgen;
-    a.geaendert = new Date().toISOString();
-    sichereBank();
-    return a;
-  };
-  // Import-Datei (von der App schon ins Aufgabenformat gebracht). Neue IDs kommen dazu,
-  // eigene vorhandene werden bei geändertem Inhalt als Korrektur übernommen, fremde bleiben unberührt.
-  const importieren = (liste, k) => {
-    if (!Array.isArray(liste)) throw fehler(400, "aufgaben muss eine Liste sein");
-    if (liste.length > 5000) throw fehler(413, "Höchstens 5000 Aufgaben je Import");
-    const out = { neu: 0, aktualisiert: 0, grafik: 0, unveraendert: 0, fremd: [], fehlerhaft: [] };
-    for (const roh of liste) {
-      if (!roh || typeof roh.id !== "string" || !ID.test(roh.id)) { out.fehlerhaft.push(roh && roh.id); continue; }
-      let a;
-      try { a = saubereAufgabe(roh); } catch { out.fehlerhaft.push(roh.id); continue; }
-      const alt = bank.aufgaben[roh.id];
-      if (!alt) {
-        bank.aufgaben[roh.id] = { ...a, id: roh.id, version: 1, geaendert: new Date().toISOString(), von: k.name, vonId: k.id };
-        out.neu++;
-      } else if (!darfAendern(k, alt)) out.fremd.push(roh.id);
-      else if (gleich(alt, a)) out.unveraendert++;
-      else if (nurGrafik(alt, a)) {
-        const neu = { ...alt, geaendert: new Date().toISOString(), geaendertVon: k.name };
-        for (const f of GRAFIK) { if (a[f] === undefined) delete neu[f]; else neu[f] = a[f]; }
-        bank.aufgaben[roh.id] = neu;
-        out.grafik++;
-      } else {
-        const neu = { ...alt, version: alt.version + 1, geaendert: new Date().toISOString(), geaendertVon: k.name };
-        for (const f of FELDER) { if (a[f] === undefined) delete neu[f]; else neu[f] = a[f]; }
-        bank.aufgaben[roh.id] = neu;
-        logKorrektur(neu, "Neue Fassung aus Import-Datei", k);
-        delete kalibrierung[roh.id];
-        out.aktualisiert++;
-      }
-    }
-    if (out.neu || out.aktualisiert || out.grafik) { bank.stand++; sichereBank(); }
-    return out;
-  };
+  // Stempel für /stand: Die App lädt Lexikon und Moodle-Links neu, sobald er sich ändert
+  const stempel = () => INHALTE.map((n) => (inhaltLesen(n) || {}).geaendert || "").join("|");
+  let inhaltStand = stempel();
+  const inhaltSchreiben = (name, inhalt, k) => { atomar(inhaltDatei(name), inhaltText(inhalt, k)); inhaltStand = stempel(); };
+
+  const pool = erstellePool({
+    dir, lies, atomar, fehler, neueId, ID, FELDER, saubereAufgabe, nurNebenbei, bank: () => bank, sichereBank, logKorrektur,
+    kalibrierungWeg: (id) => { delete kalibrierung[id]; sichereKalibrierung(); },
+    inhaltLesen, inhaltSchreiben, inhaltPruefen: (i) => inhaltText(i),
+  });
 
   // ---- Lernstand ----
   const fortschrittDatei = (id) => path.join(dir, "fortschritt", `${id}.json`);
@@ -403,7 +358,6 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   // ---- Sicherung: alles vom Prüfungsplaner, um auf einen anderen Server umzuziehen ----
   // Enthält Konten mit Passwort-Hashes (alle melden sich danach mit ihrem alten Passwort an),
   // aber keine Tokens und nicht die Web-App selbst.
-  const inhaltDatei = (name) => path.join(dir, "inhalte", `${name}.json`);
   const sicherungErstellen = (k) => {
     const fort = {};
     for (const kt of konten) {
@@ -414,7 +368,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     for (const name of INHALTE) { const i = lies(inhaltDatei(name), null); if (i && i.inhalt) inhalte[name] = i; }
     return {
       format: SICHERUNG_FORMAT, version: 1, erstellt: new Date().toISOString(), von: k.name,
-      konten, aufgaben: bank, bewertungen, meldungen, kalibrierung, inhalte, fortschritt: fort,
+      konten, aufgaben: bank, bewertungen, ...pool.sichere(), kalibrierung, inhalte, fortschritt: fort,
     };
   };
 
@@ -464,7 +418,6 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       if (!aufgaben[id] || !c || !Number.isFinite(c.d) || !Number.isInteger(c.n)) continue;
       neueKalibrierung[id] = { d: c.d, n: c.n, zeiten: Array.isArray(c.zeiten) ? c.zeiten.filter(Number.isFinite).slice(-31) : [] };
     }
-    const neueMeldungen = Array.isArray(s.meldungen) ? s.meldungen.filter((m) => m && typeof m === "object" && typeof m.id === "string" && typeof m.aufgabe === "string").slice(-2000) : [];
     const neueInhalte = {};
     for (const name of INHALTE) {
       const i = s.inhalte && s.inhalte[name];
@@ -479,7 +432,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         lists: Object.fromEntries(LISTEN.map((l) => [l, f.lists && f.lists[l] && typeof f.lists[l] === "object" ? f.lists[l] : {}])),
       };
     }
-    return { konten: neueKonten, bank: neueBank, bewertungen: neueBewertungen, kalibrierung: neueKalibrierung, meldungen: neueMeldungen, inhalte: neueInhalte, fortschritt: neuerFortschritt, fehlerhaft };
+    return { konten: neueKonten, bank: neueBank, bewertungen: neueBewertungen, kalibrierung: neueKalibrierung, pool: pool.pruefe(s), inhalte: neueInhalte, fortschritt: neuerFortschritt, fehlerhaft };
   };
 
   // Zusammenführen: Jedes Konto der Sicherung wird einem Konto hier zugeordnet ("<konto-id>"),
@@ -570,9 +523,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       }
     }
 
-    const schonMeld = new Set(meldungen.map((m) => m.id));
-    const neueMeldungen = neu.meldungen.filter((m) => !schonMeld.has(m.id));
-    bericht.meldungen = neueMeldungen.length;
+    bericht.meldungen = pool.neueMeldungen(neu.pool).length;
 
     const inhalte = {};
     for (const name of INHALTE) {
@@ -594,19 +545,20 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     const zeit = new Date().toISOString().replace(/[:.]/g, "-");
     const alt = path.join(dir, "vor-import", zeit);
     fs.mkdirSync(alt, { recursive: true });
-    for (const n of ["konten.json", "aufgaben.json", "bewertungen.json", "meldungen.json", "kalibrierung.json", "inhalte", "fortschritt"]) {
+    for (const n of ["konten.json", "aufgaben.json", "bewertungen.json", "meldungen.json", "kalibrierung.json", "verlauf.jsonl", "pool", "inhalte", "fortschritt"]) {
       if (fs.existsSync(datei(n))) fs.cpSync(datei(n), path.join(alt, n), { recursive: true });
     }
     konten = [...konten, ...neueKonten];
     bank = { stand: bank.stand + 1, aufgaben, korrekturen };
-    meldungen = [...meldungen, ...neueMeldungen].sort((x, y) => String(x.zeit || "").localeCompare(String(y.zeit || ""))).slice(-2000);
     for (const id of Object.keys(bewertungen)) delete bewertungen[id];
     Object.assign(bewertungen, bew);
     for (const id of Object.keys(kalibrierung)) delete kalibrierung[id];
     Object.assign(kalibrierung, kalib);
     for (const [kid, f] of Object.entries(fort)) { cache.set(kid, f); atomar(fortschrittDatei(kid), JSON.stringify(f)); }
     for (const [name, i] of Object.entries(inhalte)) atomar(inhaltDatei(name), JSON.stringify(i));
-    sichereKonten(); sichereBank(); sichereMeldungen(); sichereBewertungen();
+    inhaltStand = stempel();
+    pool.zusammenfuehren(neu.pool, map);
+    sichereKonten(); sichereBank(); sichereBewertungen();
     atomar(datei("kalibrierung.json"), JSON.stringify(kalibrierung));
     console.log(`Lernen: Sicherung von „${s.von || "?"}“ zusammengeführt durch ${k ? k.name : "?"}, alter Stand in vor-import/${zeit}`);
     return { ok: true, ...bericht, alterStand: `vor-import/${zeit}` };
@@ -664,7 +616,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       sichereTokens();
       return json(res, 200, { ok: true }), true;
     }
-    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k) }), true;
+    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true }), true;
     if (r[0] === "passwort" && m === "POST") {
       const b = (await lesen(req)) || {};
       if (!pruefePasswort(k, b.alt || "")) throw fehler(403, "Altes Passwort stimmt nicht");
@@ -674,17 +626,19 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       sichereKonten();
       return json(res, 200, { ok: true }), true;
     }
-    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev }), true;
+    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev, inhalte: inhaltStand, ...(k.rolle === "admin" ? { offen: pool.anzahlOffen() } : {}) }), true;
 
     if (r[0] === "aufgaben") {
       if (r.length === 1 && m === "GET") return json(res, 200, { stand: bank.stand, aufgaben: aufgabenListe(), korrekturen: bank.korrekturen.slice(-300), meineSterne: meineSterne(k) }), true;
       if (r.length === 3 && r[2] === "bewertung" && m === "POST") return json(res, 200, bewerten(decodeURIComponent(r[1]), ((await lesen(req)) || {}).sterne, k)), true;
-      if (r.length === 1 && m === "POST") return json(res, 201, aufgabeNeu(((await lesen(req)) || {}).aufgabe, k)), true;
-      if (r.length === 2 && r[1] === "import" && m === "POST") return json(res, 200, importieren(((await lesen(req)) || {}).aufgaben, k)), true;
+      // Ab hier nur Admins. 202: eingereicht, gilt erst nach der Freigabe im Meldungen-Pool.
+      admin(k);
       const id = decodeURIComponent(r[1] || "");
-      if (r.length === 2 && m === "PUT") return json(res, 200, aufgabeKorrigieren(id, (await lesen(req)) || {}, k)), true;
-      if (r.length === 2 && m === "DELETE") return json(res, 200, aufgabeVerbergen(id, true, k)), true;
-      if (r.length === 3 && r[2] === "wiederherstellen" && m === "POST") return json(res, 200, aufgabeVerbergen(id, false, k)), true;
+      if (r.length === 1 && m === "POST") return json(res, 202, pool.aufgabeNeu((await lesen(req)) || {}, k)), true;
+      if (r.length === 2 && id === "import" && m === "POST") return json(res, 202, pool.importieren((await lesen(req)) || {}, k)), true;
+      if (r.length === 2 && m === "PUT") return json(res, 202, pool.aufgabeAendern(id, (await lesen(req)) || {}, k)), true;
+      if (r.length === 2 && m === "DELETE") return json(res, 202, pool.aufgabeSichtbar(id, false, k, (await lesen(req)) || {})), true;
+      if (r.length === 3 && r[2] === "wiederherstellen" && m === "POST") return json(res, 202, pool.aufgabeSichtbar(id, true, k, (await lesen(req)) || {})), true;
     }
 
     if (r[0] === "kalibrierung" && r.length === 1 && m === "POST") return json(res, 200, kalibrieren(((await lesen(req)) || {}).antworten)), true;
@@ -695,34 +649,25 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     }
 
     if (r[0] === "meldungen") {
-      if (r.length === 1 && m === "POST") {
-        const b = (await lesen(req)) || {};
-        if (typeof b.aufgabe !== "string" || (!String(b.text || "").trim() && !b.vorschlag)) throw fehler(400, "Aufgabe und Text oder Vorschlag sind Pflicht");
-        // Vorschlag: korrigierte Fassung, die ein Admin mit einem Klick übernehmen kann
-        let vorschlag;
-        if (b.vorschlag && typeof b.vorschlag === "object") {
-          const v = b.vorschlag;
-          vorschlag = {};
-          for (const f of ["q", "a", "erkl", "quelle"]) if (typeof v[f] === "string" && v[f].trim()) vorschlag[f] = v[f].trim().slice(0, 4000);
-          if (Array.isArray(v.options)) vorschlag.options = v.options.map((o) => String(o).slice(0, 500)).slice(0, 6);
-          if (!Object.keys(vorschlag).length) vorschlag = undefined;
-        }
-        const t = bank.aufgaben[b.aufgabe];
-        const e = { id: neueId("m"), aufgabe: b.aufgabe, version: t ? t.version : undefined, q: String(b.q || "").slice(0, 300), text: String(b.text).slice(0, 1000), ...(vorschlag ? { vorschlag } : {}), von: k.name, zeit: new Date().toISOString(), erledigt: false };
-        meldungen.push(e);
-        if (meldungen.length > 2000) meldungen = meldungen.slice(-2000);
-        sichereMeldungen();
-        return json(res, 201, e), true;
-      }
-      if (r.length === 1 && m === "GET") return json(res, 200, meldungen.filter((x) => k.rolle === "admin" || (bank.aufgaben[x.aufgabe] && bank.aufgaben[x.aufgabe].vonId === k.id))), true;
-      if (r.length === 2 && m === "PUT") {
-        const e = meldungen.find((x) => x.id === r[1]);
-        if (!e) throw fehler(404, "Meldung nicht gefunden");
-        if (k.rolle !== "admin" && !(bank.aufgaben[e.aufgabe] && bank.aufgaben[e.aufgabe].vonId === k.id)) throw fehler(403, "Nur für Admins und wer die Aufgabe hochgeladen hat");
-        e.erledigt = !!((await lesen(req)) || {}).erledigt;
-        sichereMeldungen();
-        return json(res, 200, e), true;
-      }
+      if (r.length === 1 && m === "POST") return json(res, 201, pool.melden((await lesen(req)) || {}, k)), true;
+      if (r.length === 1 && m === "GET") return json(res, 200, pool.sichtbar(k)), true;
+      admin(k);
+      if (r.length === 2 && m === "GET") return json(res, 200, pool.einzeln(r[1])), true;
+      if (r.length === 2 && m === "PUT") return json(res, 200, pool.erledigt(r[1], !!((await lesen(req)) || {}).erledigt, k)), true;
+      if (r.length === 3 && r[2] === "freigeben" && m === "POST") return json(res, 200, pool.freigeben(r[1], (await lesen(req)) || {}, k)), true;
+      if (r.length === 3 && r[2] === "ablehnen" && m === "POST") return json(res, 200, pool.ablehnen(r[1], (await lesen(req)) || {}, k)), true;
+    }
+
+    // Verlauf: /verlauf (alles, neueste zuerst), /verlauf/aufgabe/<id>, /verlauf/lexikon/<id>, /verlauf/moodle
+    if (r[0] === "verlauf" && m === "GET") {
+      admin(k);
+      if (r.length === 1) return json(res, 200, pool.verlaufGesamt(+url.searchParams.get("limit") || 200)), true;
+      return json(res, 200, pool.verlauf(r.slice(1).map(decodeURIComponent).join(":"))), true;
+    }
+
+    if (r[0] === "lexikon" && r.length === 1 && m === "POST") {
+      admin(k);
+      return json(res, 202, pool.lexikonAendern((await lesen(req)) || {}, k)), true;
     }
 
     if (r[0] === "konten") {
@@ -766,16 +711,11 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     if (r[0] === "inhalte" && r.length === 2) {
       const name = r[1];
       if (!INHALTE.includes(name)) throw fehler(404, "Unbekannter Inhalt");
-      const f = path.join(dir, "inhalte", `${name}.json`);
-      if (m === "GET") return json(res, 200, lies(f, { inhalt: null, geaendert: null })), true;
+      if (m === "GET") return json(res, 200, inhaltLesen(name) || { inhalt: null, geaendert: null }), true;
       if (m === "PUT") {
         admin(k);
         const b = (await lesen(req)) || {};
-        if (!b.inhalt || typeof b.inhalt !== "object" || Array.isArray(b.inhalt)) throw fehler(400, "inhalt muss ein Objekt sein");
-        const text = JSON.stringify({ inhalt: b.inhalt, geaendert: new Date().toISOString(), von: k.name });
-        if (Buffer.byteLength(text) > MAX_INHALT) throw fehler(413, "Inhalt zu groß");
-        atomar(f, text);
-        return json(res, 200, { ok: true, bytes: Buffer.byteLength(text) }), true;
+        return json(res, 202, pool.inhaltAendern(name, b.inhalt, k, b)), true;
       }
     }
 
