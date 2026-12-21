@@ -323,7 +323,7 @@ test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", as
   } finally { await u.ende(); }
 });
 
-test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins", async () => {
+test("Inhalte: Nachschlagewerk lesen alle, Moodle-Links nur Freigeschaltete, schreiben nur Admins", async () => {
   const u = await umgebung({}, { authToken: "lan-token" });
   try {
     const admin = await u.anmelden("Momo", "geheim-123");
@@ -338,6 +338,13 @@ test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins
     assert.equal((await u.frei("/api/lernen/inhalte/moodle", { inhalt }, admin, "PUT")).status, 202);
     await u.neustart();
     const t = await u.anmelden("Lea", "lernen-123");
+    // Ohne Freischaltung sieht Lea keine Moodle-Links, und selbst freischalten kann sie sich nicht
+    assert.equal((await u.req("/api/lernen/inhalte/moodle", { token: t })).body.inhalt, null);
+    assert.equal((await u.req("/api/lernen/stand", { token: t })).body.moodle, false);
+    const id = (await u.req("/api/lernen/ich", { token: t })).body.konto.id;
+    assert.equal((await u.post(`/api/lernen/konten/${id}`, { moodle: true }, t, "PUT")).status, 403);
+    assert.equal((await u.post(`/api/lernen/konten/${id}`, { moodle: true }, admin, "PUT")).body.moodle, true);
+    assert.equal((await u.req("/api/lernen/stand", { token: t })).body.moodle, true);
     const r = await u.req("/api/lernen/inhalte/moodle", { token: t });
     assert.deepEqual(r.body.inhalt, inhalt);
     assert.equal(r.body.von, "Momo");
@@ -501,7 +508,7 @@ test("Sicherung: Admin führt alles auf einem anderen Server zusammen, Konten we
     assert.deepEqual((await b.req("/api/lernen/verlauf/aufgabe/u1", { token: neu })).body.map((v) => v.art), ["aendern", "neu"]);
     const meldungenB = (await b.req("/api/lernen/meldungen", { token: neu })).body.length;
     const verlaufB = (await b.req("/api/lernen/verlauf", { token: neu })).body.length;
-    assert.deepEqual((await b.req("/api/lernen/inhalte/moodle", { token: maxTok })).body.inhalt, { kurse: [1] });
+    assert.deepEqual((await b.req("/api/lernen/inhalte/moodle", { token: neu })).body.inhalt, { kurse: [1] });
 
     // Nochmal einspielen verdoppelt nichts; die hier korrigierte Aufgabe (höhere Version) bleibt
     const r2 = (await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { [q.Tom.id]: max.id, [q.Momo.id]: "aus" } }, neu)).body;

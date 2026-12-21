@@ -3,7 +3,7 @@
 // docs/AUFGABEN-FORMAT.md), die die App in Aufgaben umwandelt und hochlädt.
 //
 // Ablage <DATA_DIR>/lernen/
-//   konten.json            [{ id, name, rolle: "admin"|"lernen", salt, hash, erstellt }]
+//   konten.json            [{ id, name, rolle: "admin"|"lernen", moodle?: true, salt, hash, erstellt }]
 //   tokens.json            { sha256(token): { konto, bis } }
 //   aufgaben.json          { stand, aufgaben: { id: { id, version, geaendert, verborgen?, ...Inhalt } }, korrekturen: [...] }
 //   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
@@ -81,7 +81,9 @@ const neueId = (p) => p + crypto.randomBytes(6).toString("hex");
 const hashe = (passwort, salt) => crypto.scryptSync(String(passwort), salt, 64).toString("hex");
 const nameOk = (n) => typeof n === "string" && /^[\p{L}\p{N}._ -]{2,40}$/u.test(n.trim());
 const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 200;
-const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, erstellt: k.erstellt });
+// Moodle-Bereich in der App: Admins immer, alle anderen nur, wenn ein Admin sie freigeschaltet hat
+const darfMoodle = (k) => k.rolle === "admin" || !!k.moodle;
+const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, moodle: darfMoodle(k), erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
 const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg"];
@@ -386,7 +388,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       if (ids.has(x.id) || namen.has(n)) throw fehler(400, `Konto „${x.name}“ steht doppelt in der Sicherung`);
       ids.add(x.id); namen.add(n);
       // Ohne Hash: Teil-Sicherung aus einer älteren Server-Version (dort lassen sich Passwörter nicht auslesen)
-      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
+      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.moodle === true ? { moodle: true } : {}), ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
     });
 
     const roh = s.aufgaben && typeof s.aufgaben === "object" ? s.aufgaben : {};
@@ -626,7 +628,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
       sichereKonten();
       return json(res, 200, { ok: true }), true;
     }
-    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev, inhalte: inhaltStand, ...(k.rolle === "admin" ? { offen: pool.anzahlOffen() } : {}) }), true;
+    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev, inhalte: inhaltStand, moodle: darfMoodle(k), ...(k.rolle === "admin" ? { offen: pool.anzahlOffen() } : {}) }), true;
 
     if (r[0] === "aufgaben") {
       if (r.length === 1 && m === "GET") return json(res, 200, { stand: bank.stand, aufgaben: aufgabenListe(), korrekturen: bank.korrekturen.slice(-300), meineSterne: meineSterne(k) }), true;
@@ -683,6 +685,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
           if (z.rolle === "admin" && b.rolle !== "admin" && konten.filter((x) => x.rolle === "admin").length < 2) throw fehler(409, "Der letzte Admin bleibt Admin");
           z.rolle = b.rolle;
         }
+        if (b.moodle !== undefined) { if (b.moodle) z.moodle = true; else delete z.moodle; }
         if (b.passwort !== undefined) {
           if (!passwortOk(b.passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
           z.salt = crypto.randomBytes(16).toString("hex");
@@ -711,6 +714,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     if (r[0] === "inhalte" && r.length === 2) {
       const name = r[1];
       if (!INHALTE.includes(name)) throw fehler(404, "Unbekannter Inhalt");
+      if (m === "GET" && name === "moodle" && !darfMoodle(k)) return json(res, 200, { inhalt: null, geaendert: null }), true;
       if (m === "GET") return json(res, 200, inhaltLesen(name) || { inhalt: null, geaendert: null }), true;
       if (m === "PUT") {
         admin(k);

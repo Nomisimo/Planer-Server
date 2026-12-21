@@ -79,7 +79,7 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/meldungen/:id/ablehnen` | Admin: `{ grund? }` |
 | `GET /api/lernen/verlauf`, `…/aufgabe/:id`, `…/lexikon/:id`, `…/moodle` | Admin: letzte Änderungen (ohne Werte) oder alle zu einem Inhalt mit altem und neuem Wert |
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
-| `GET /api/lernen/inhalte/:name`, `PUT …` | `moodle` (Kurs-Links) und `nachschlagewerk`: lesen alle Angemeldeten, `PUT { inhalt }` nur Admins, landet im Pool. Schul-Links bleiben so aus dem öffentlichen App-Repo |
+| `GET /api/lernen/inhalte/:name`, `PUT …` | `nachschlagewerk` lesen alle Angemeldeten, `moodle` (Kurs-Links) nur Admins und freigeschaltete Konten (`PUT /api/lernen/konten/:id` mit `{ moodle: true }`), `PUT { inhalt }` nur Admins, landet im Pool. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
 | `GET /api/lernen/sicherung` | Admin: alles vom Prüfungsplaner als eine Datei (Konten mit Passwort-Hashes, Aufgaben, Lernstände, Sterne, Meldungen, Kalibrierung, Moodle-Links, Lexikon). Ohne Anmelde-Tokens und ohne Web-App |
 | `POST /api/lernen/sicherung/pruefen` | Admin: Vorab-Check `{ sicherung, zuordnung?, inhalte? }` → Konten der Sicherung mit Vorschlag (gleicher Name → dieses Konto, sonst `"neu"`), Konten hier und was passieren würde. Schreibt nichts |
