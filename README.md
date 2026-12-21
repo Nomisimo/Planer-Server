@@ -29,6 +29,7 @@ Fehlen die Rechte trotzdem, beendet sich der Server mit der Meldung „Keine Sch
 | `AUTH_TOKEN` | leer | Wenn gesetzt, gilt er für alle Anfragen (`Authorization: Bearer …`) und im WebSocket-`hello` |
 
 | `LERN_ADMIN_NAME`, `LERN_ADMIN_PASSWORT` | leer | Prüfungsplaner: legt beim Start den ersten Admin an, solange es noch kein Konto gibt |
+| `MOODLE_URL` | leer | Prüfungsplaner: Adresse der Moodle, z. B. `https://moodle.schule.de`. Ohne Angabe nimmt der Server sie aus den Kurs-Links oder den Quellen der Aufgaben |
 
 Ohne TLS gedacht für das eigene LAN. Aus dem Internet erreichbar nur hinter einem Reverse-Proxy mit HTTPS (dann `wss://`).
 
@@ -56,6 +57,7 @@ Der Server hält für den [Prüfungsplaner](https://github.com/Nomisimo/Klausurp
 - **Korrektur**: Die Version der Aufgabe steigt und sie kommt ins Korrektur-Log; die Apps setzen den Lernstand dieser Aufgabe auf 0 und zeigen einen kurzen Hinweis. Wird eine Datei neu hochgeladen, gelten geänderte Aufgaben ebenfalls als korrigiert. Tippfehler lassen sich ohne Zurücksetzen speichern. Ändern sich nur Grafik (`bild`, `diagram`, `dd`), Quelle, Lexikon-Verweise, Rechenweg oder Niveau, ist das keine Korrektur: alle bekommen die neue Fassung, Version und Lernstand bleiben. Dynamische Aufgaben speichern zusätzlich `variablen`, `berechnet` und `bedingung`.
 - **Sterne**: Jede Person kann eine Aufgabe freiwillig mit 1 bis 5 Sternen bewerten. Die Aufgabenliste enthält Durchschnitt und Anzahl; die App nimmt gut bewertete neue Aufgaben zuerst dran.
 - **Lernstand** je Konto in `DATA_DIR/lernen/fortschritt/<konto>.json` (Fälligkeiten, eigene Karten, Lektionen, Material, Tage, Einstellungen).
+- **Moodle-Konto** (`src/moodle.js`): Freigeschaltete Konten verbinden einmal ihr eigenes Moodle-Konto und öffnen Dateien daraus in der App. Der Server nutzt dafür den App-Zugang von Moodle (`login/token.php`, muss dort eingeschaltet sein), reicht das Passwort nur durch und speichert den Zugangsschlüssel in `moodle-konten.json`, unverschlüsselt und nur für den Server lesbar. Er steht nicht in Sicherungen. Beim Umzug verbindet jede Person ihr Konto neu.
 - **Web-App** unter `GET /lernen`. Ein Admin lädt die aktuelle Version in der App unter „Verwaltung“ hoch, oder die gebaute `pruefungsplaner.html` als `DATA_DIR/lernen/app.html` ablegen.
 
 Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Klartext durchs Netz. `/lernen` und `/api/lernen/*` prüfen statt `AUTH_TOKEN` die eigenen Konten.
@@ -72,6 +74,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/lexikon` | Admin, landet im Pool: `{ eintrag, notiz, meldung? }`. Gleiche id wie ein eingebauter Eintrag ersetzt ihn, `aus: true` blendet ihn aus, `loeschen: true` entfernt die Server-Fassung |
 | `POST /api/lernen/kalibrierung` | anonym, nur mit Zustimmung in der App: `{ antworten: [{ aufgabe, q, sek, elo, start }] }`. Der Server rechnet je Aufgabe eine Schwierigkeit (Elo, abklingendes K) und die Zielzeit (Median richtiger Antworten) und liefert sie ab 5 Antworten in `GET /api/lernen/aufgaben` als `schwierigkeit`, `zielzeit`, `antworten` mit. Gespeichert wird nur je Aufgabe in `kalibrierung.json`, nie wer geantwortet hat. Eine inhaltliche Korrektur setzt die Messung zurück. |
 | `GET/POST /api/lernen/fortschritt` | eigener Lernstand; POST `{ aenderungen: [{ liste, id, wert\|null }], settings? }` |
+| `GET/POST/DELETE /api/lernen/moodle/konto` | eigenes Moodle-Konto: Stand, verbinden (`{ name, passwort }`), trennen. Nur für freigeschaltete Konten |
+| `POST /api/lernen/moodle/datei` | `{ url }` einer Moodle-Datei (`…/pluginfile.php/…`) → die Datei. `409` mit `grund: "moodle-verbinden"`, wenn das Konto noch nicht oder nicht mehr verbunden ist |
 | `POST /api/lernen/meldungen` | „Stimmt nicht“: `{ aufgabe, text, vorschlag?: { q, a, options, erkl, quelle } }` |
 | `GET /api/lernen/meldungen`, `PUT …/:id` | Admins alle, sonst die eigenen mit Ergebnis; Admin: `{ erledigt }` |
 | `GET /api/lernen/meldungen/:id` | Admin: mit Inhalt von Import-Dateien, je Aufgabe was sich ändert |

@@ -107,7 +107,7 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
       }
       json(res, 404, { error: "Not found" });
     } catch (e) {
-      json(res, e.status || 500, { error: e.message });
+      json(res, e.status || 500, { error: e.message, ...(e.grund ? { grund: e.grund } : {}) });
     }
   });
 
@@ -151,7 +151,7 @@ if (process.argv[1] && /server\.(js|mjs|cjs)$/.test(process.argv[1]) && !process
   const leer = parseFloat(process.env.LEER_BEENDBAR_STUNDEN);
   const fehler = pruefeDatenordner(dataDir);
   if (fehler) { console.error(fehler); process.exit(1); }
-  const lernen = { adminName: process.env.LERN_ADMIN_NAME || "", adminPasswort: process.env.LERN_ADMIN_PASSWORT || "" };
+  const lernen = { adminName: process.env.LERN_ADMIN_NAME || "", adminPasswort: process.env.LERN_ADMIN_PASSWORT || "", moodleUrl: process.env.MOODLE_URL || "" };
   starteServer({ port, dataDir, authToken: process.env.AUTH_TOKEN || "", lernen, ...(leer >= 0 ? { leerBeendbarMs: leer * 3600_000 } : {}) }).then(({ stop }) => {
     console.log(`Planer-Server ${VERSION} läuft auf Port ${port}, Daten in ${dataDir}${process.env.AUTH_TOKEN ? ", Token aktiv" : ""}`);
     const ende = () => stop().then(() => process.exit(0));
