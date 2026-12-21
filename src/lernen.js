@@ -367,13 +367,14 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     const ids = new Set(), namen = new Set();
     const neueKonten = s.konten.map((x) => {
       if (!x || typeof x.id !== "string" || !ID.test(x.id) || !nameOk(x.name) || !["admin", "lernen"].includes(x.rolle)
-        || typeof x.salt !== "string" || !/^[0-9a-f]{16,128}$/.test(x.salt) || typeof x.hash !== "string" || !/^[0-9a-f]{128}$/.test(x.hash)) {
+        || (x.hash !== undefined && (typeof x.salt !== "string" || !/^[0-9a-f]{16,128}$/.test(x.salt) || typeof x.hash !== "string" || !/^[0-9a-f]{128}$/.test(x.hash)))) {
         throw fehler(400, `Konto ${x && x.name ? `„${x.name}“` : ""} in der Sicherung ist ungültig`);
       }
       const n = x.name.trim().toLowerCase();
       if (ids.has(x.id) || namen.has(n)) throw fehler(400, `Konto „${x.name}“ steht doppelt in der Sicherung`);
       ids.add(x.id); namen.add(n);
-      return { id: x.id, name: x.name.trim(), rolle: x.rolle, salt: x.salt, hash: x.hash, erstellt: String(x.erstellt || new Date().toISOString()) };
+      // Ohne Hash: Teil-Sicherung aus einer älteren Server-Version (dort lassen sich Passwörter nicht auslesen)
+      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
     });
 
     const roh = s.aufgaben && typeof s.aufgaben === "object" ? s.aufgaben : {};
@@ -451,18 +452,30 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
   const zusammenfuehren = (s, zuordnung = {}, { inhalteUebernehmen = false, schreiben = false, k } = {}) => {
     const neu = pruefeSicherung(s);
     if (!zuordnung || typeof zuordnung !== "object") zuordnung = {};
-    const map = {}, neueKonten = [], bericht = { konten: { neu: 0, zusammengefuehrt: 0, ausgelassen: 0 }, aufgaben: { neu: 0, aktualisiert: 0, vorhanden: 0 }, lernstaende: 0, meldungen: 0, inhalte: [], fehlerhaft: neu.fehlerhaft };
+    const map = {}, neueKonten = [], bericht = { konten: { neu: 0, zusammengefuehrt: 0, ausgelassen: 0 }, aufgaben: { neu: 0, aktualisiert: 0, vorhanden: 0 }, lernstaende: 0, meldungen: 0, inhalte: [], fehlerhaft: neu.fehlerhaft, ohnePasswort: [] };
     const vergeben = new Set(konten.map((x) => x.name.toLowerCase()));
     const ids = new Set(konten.map((x) => x.id));
     for (const q of neu.konten) {
-      const z = zuordnung[q.id] ?? vorschlag(q);
+      // "neu" oder { passwort }: neu anlegen, mit eigenem Start-Passwort statt dem aus der Sicherung
+      const roh = zuordnung[q.id] ?? vorschlag(q);
+      const startPw = roh && typeof roh === "object" ? roh.passwort : undefined;
+      const z = roh && typeof roh === "object" ? "neu" : roh;
       if (z === "aus") { map[q.id] = null; bericht.konten.ausgelassen++; continue; }
       if (z === "neu") {
         if (vergeben.has(q.name.toLowerCase())) throw fehler(409, `Den Namen „${q.name}“ gibt es hier schon. Ordne das Konto zu oder lass es aus.`);
         vergeben.add(q.name.toLowerCase());
         const id = ids.has(q.id) ? neueId("k") : q.id;
         ids.add(id);
-        neueKonten.push({ ...q, id });
+        const konto = { ...q, id };
+        if (startPw !== undefined) {
+          if (!passwortOk(startPw)) throw fehler(400, `Start-Passwort für „${q.name}“: mindestens 8 Zeichen`);
+          konto.salt = crypto.randomBytes(16).toString("hex");
+          konto.hash = hashe(startPw, konto.salt);
+        } else if (!konto.hash) {
+          if (schreiben) throw fehler(400, `„${q.name}“ hat in der Sicherung kein Passwort. Gib ein Start-Passwort an.`);
+          bericht.ohnePasswort.push(q.name);
+        }
+        neueKonten.push(konto);
         map[q.id] = id;
         bericht.konten.neu++;
         continue;
@@ -546,7 +559,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     const neu = pruefeSicherung(s);
     return {
       quelle: { von: s.von || "", erstellt: s.erstellt || "" },
-      konten: neu.konten.map((q) => ({ id: q.id, name: q.name, rolle: q.rolle, vorschlag: vorschlag(q), lernstand: !!neu.fortschritt[q.id] })),
+      konten: neu.konten.map((q) => ({ id: q.id, name: q.name, rolle: q.rolle, vorschlag: vorschlag(q), lernstand: !!neu.fortschritt[q.id], passwort: !!q.hash })),
       hier: konten.map(oeffentlich),
       bericht: zusammenfuehren(s, zuordnung, opts),
     };
