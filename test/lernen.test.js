@@ -380,3 +380,33 @@ test("Sicherung: Admin führt alles auf einem anderen Server zusammen, Konten we
     assert.equal((await b.req("/api/lernen/aufgaben", { token: leaBTok })).body.aufgaben[0].a, "Neue Antwort");
   } finally { await a.ende(); await b.ende(); }
 });
+
+test("Teil-Sicherung ohne Passwörter (alter Server): neue Konten brauchen ein Start-Passwort", async () => {
+  const b = await umgebung({ adminName: "Neu", adminPasswort: "anderes-123" });
+  try {
+    const neu = await b.anmelden("Neu", "anderes-123");
+    const s = {
+      format: "pruefungsplaner-sicherung", version: 1, teilweise: true, von: "Momo",
+      konten: [{ id: "kalt1", name: "Momo", rolle: "admin" }, { id: "kalt2", name: "Lea", rolle: "lernen" }],
+      aufgaben: { stand: 4, aufgaben: { u1: { id: "u1", type: "card", q: "F?", a: "A", version: 2, von: "Lea", vonId: "kalt2", sterne: 4.5, bewertungen: 2 } }, korrekturen: [] },
+      meldungen: [], inhalte: {}, fortschritt: { kalt1: { rev: 3, settings: {}, lists: { state: { u1: { box: 2 } } } } },
+    };
+    const p = (await b.post("/api/lernen/sicherung/pruefen", { sicherung: s }, neu)).body;
+    assert.deepEqual(p.konten.map((k) => k.passwort), [false, false]);
+    assert.deepEqual(p.bericht.ohnePasswort, ["Momo", "Lea"]);
+    // Ohne Start-Passwort lässt sich kein Konto neu anlegen
+    assert.equal((await b.post("/api/lernen/sicherung", { sicherung: s }, neu)).status, 400);
+    assert.equal((await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { kalt1: { passwort: "kurz" }, kalt2: "aus" } }, neu)).status, 400);
+    const r = await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { kalt1: { passwort: "start-momo-1" }, kalt2: { passwort: "start-lea-1" } } }, neu);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.konten, { neu: 2, zusammengefuehrt: 0, ausgelassen: 0 });
+    const momo = await b.anmelden("Momo", "start-momo-1");
+    assert.equal((await b.req("/api/lernen/ich", { token: momo })).body.konto.rolle, "admin");
+    assert.equal((await b.req("/api/lernen/fortschritt", { token: momo })).body.lists.state.u1.box, 2);
+    const lea = await b.anmelden("Lea", "start-lea-1");
+    const a = (await b.req("/api/lernen/aufgaben", { token: lea })).body.aufgaben[0];
+    assert.equal(a.version, 2);
+    assert.equal(a.sterne, undefined); // Durchschnitt vom alten Server ist keine Bewertung
+    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "B" } }, lea, "PUT")).status, 200);
+  } finally { await b.ende(); }
+});
