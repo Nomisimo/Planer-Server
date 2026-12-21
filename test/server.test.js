@@ -8,6 +8,7 @@ import { starteServer, pruefeDatenordner } from "../src/server.js";
 import { vergleicheVersion } from "../src/hub.js";
 import { createSyncClient } from "../client/sync-client.js";
 import { diff } from "../src/ops.js";
+import pkg from "../package.json";
 import { demoProject } from "@netzwerkplaner/demo.js";
 import { pruefeInvarianten } from "@netzwerkplaner/invarianten.js";
 
@@ -314,4 +315,17 @@ test("Datenordner ohne Schreibrechte ergibt eine verständliche Meldung", { skip
     fs.chmodSync(path.join(dir, "gesperrt"), 0o755);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("/health nennt die Server-Version aus package.json, auch mit Token", async () => {
+  const u = await umgebung({ authToken: "geheim" });
+  try {
+    const r = await fetch(`http://127.0.0.1:${u.srv.port}/health`);
+    assert.equal(r.status, 200);
+    const h = await r.json();
+    assert.equal(h.ok, true);
+    assert.equal(h.version, pkg.version);
+    assert.match(h.version, /^\d+\.\d+\.\d+/);
+    assert.deepEqual(h.apps, ["netzwerkplaner", "stromplaner"]);
+  } finally { await u.ende(); }
 });

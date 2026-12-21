@@ -36,7 +36,7 @@ Ohne TLS gedacht für das eigene LAN. Aus dem Internet erreichbar nur hinter ein
 
 | Weg | Zweck |
 |---|---|
-| `GET /health` | Lebenszeichen, Protokollversion, bekannte Apps |
+| `GET /health` | Lebenszeichen, Server-Version, Protokollversion, bekannte Apps |
 | `GET /api/sessions?app=netzwerkplaner` | Sitzungen einer App |
 | `POST /api/sessions` | `{ app, name, code?, appVersion, doc }` legt eine Sitzung an |
 | `GET /api/sessions/:id/doc` | aktueller Stand (Header `X-Session-Code`) |
