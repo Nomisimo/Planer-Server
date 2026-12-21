@@ -75,7 +75,7 @@ Alle Antworten sind JSON. Fehler kommen als `{ "error": "…" }` mit passendem S
 
 | Methode und Pfad | Zweck | Antwort |
 |---|---|---|
-| `GET /health` | Lebenszeichen | `{ ok: true, version: "0.7.0", proto: 1, apps: ["netzwerkplaner", "stromplaner"] }` |
+| `GET /health` | Lebenszeichen | `{ ok: true, version: "0.7.0", proto: 1, apps: ["netzwerkplaner", "stromplaner"], dienste: { pruefungsplaner: { pfad: "/lernen", app: true } } }` |
 | `GET /api/apps` | bekannte Apps | `[{ id, name }]` |
 | `GET /api/sessions?app=stromplaner` | Sitzungen einer App | `[Sitzungsinfo]` (siehe unten) |
 | `POST /api/sessions` | Sitzung anlegen. Body `{ app: "stromplaner", name, code?, appVersion, doc }` | `201` + Sitzungsinfo |

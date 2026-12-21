@@ -61,7 +61,7 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
     const url = new URL(req.url, "http://x");
     const p = url.pathname.split("/").filter(Boolean);
     try {
-      if (url.pathname === "/health") return json(res, 200, { ok: true, version: VERSION, proto: PROTO, apps: Object.keys(APPS) });
+      if (url.pathname === "/health") return json(res, 200, { ok: true, version: VERSION, proto: PROTO, apps: Object.keys(APPS), dienste: { pruefungsplaner: lernen.status() } });
       if (await lernen.behandle(req, res, url, p, { json, lesen, ip: ipOf(req) })) return;
       if (!hub.pruefeToken(bearer(req))) return json(res, 401, { error: "Unauthorized" });
 
