@@ -1,0 +1,82 @@
+name: Release
+
+# Legt das GitHub-Release automatisch an:
+# - wenn auf main die Version in package.json geändert wird,
+# - wenn ein Tag v* gepusht wird,
+# - oder per Hand über "Run workflow" (z. B. für eine Version, die schon auf main liegt).
+# Gibt es das Release schon, passiert nichts.
+on:
+  push:
+    branches: [main]
+    paths: [package.json]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Version bestimmen
+        id: v
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v$VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "$TAG" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zur Version $VERSION in package.json."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon, nichts zu tun."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.exists == 'false'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Tests
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          npm ci
+          npm test
+
+      - name: Release anlegen
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          NOTES="docs/releases/$VERSION.md"
+          ARGS=(--title "Planer-Server $VERSION" --verify-tag)
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            # Tag fehlt noch: auf dem aktuellen Commit anlegen
+            ARGS=(--title "Planer-Server $VERSION" --target "$GITHUB_SHA")
+          fi
+          if [[ -f "$NOTES" ]]; then
+            echo "Release-Notes aus $NOTES"
+            gh release create "$TAG" "${ARGS[@]}" --notes-file "$NOTES"
+          else
+            echo "Keine $NOTES gefunden, Notes aus den gemergten PRs."
+            gh release create "$TAG" "${ARGS[@]}" --generate-notes
+          fi
