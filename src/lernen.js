@@ -12,6 +12,7 @@
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen)
+//   vor-import/<zeit>/     Stand vor dem Einspielen einer Sicherung (Umzug von einem anderen Server)
 //
 // Anmeldung: POST /api/lernen/anmelden → Token, danach Authorization: Bearer <token>.
 // Konten legt nur ein Admin an. Den ersten Admin legt der Server beim Start aus
@@ -57,6 +58,10 @@ const MAX_KORREKTUREN = 1000;
 const MAX_INHALT = 5 * 1024 * 1024;
 const INHALTE = ["moodle", "nachschlagewerk"];
 const FEHLVERSUCHE = 10; // je IP in 15 Minuten
+export const SICHERUNG_FORMAT = "pruefungsplaner-sicherung";
+const MAX_SICHERUNG = 200 * 1024 * 1024;
+// Diese Verwaltungsfelder einer Aufgabe wandern bei einer Sicherung mit (Version, Autor, verborgen …).
+const META = ["version", "geaendert", "geaendertVon", "von", "vonId", "verborgen"];
 
 const atomar = (file, text) => {
   const tmp = `${file}.${process.pid}.tmp`;
@@ -337,6 +342,216 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
     return f.rev;
   };
 
+  // ---- Sicherung: alles vom Prüfungsplaner, um auf einen anderen Server umzuziehen ----
+  // Enthält Konten mit Passwort-Hashes (alle melden sich danach mit ihrem alten Passwort an),
+  // aber keine Tokens und nicht die Web-App selbst.
+  const inhaltDatei = (name) => path.join(dir, "inhalte", `${name}.json`);
+  const sicherungErstellen = (k) => {
+    const fort = {};
+    for (const kt of konten) {
+      const f = cache.get(kt.id) || lies(fortschrittDatei(kt.id), null);
+      if (f) fort[kt.id] = f;
+    }
+    const inhalte = {};
+    for (const name of INHALTE) { const i = lies(inhaltDatei(name), null); if (i && i.inhalt) inhalte[name] = i; }
+    return {
+      format: SICHERUNG_FORMAT, version: 1, erstellt: new Date().toISOString(), von: k.name,
+      konten, aufgaben: bank, bewertungen, meldungen, kalibrierung, inhalte, fortschritt: fort,
+    };
+  };
+
+  const pruefeSicherung = (s) => {
+    if (!s || typeof s !== "object" || s.format !== SICHERUNG_FORMAT) throw fehler(400, "Das ist keine Sicherung vom Prüfungsplaner");
+    if (s.version !== 1) throw fehler(400, `Sicherung Version ${s.version} kennt dieser Server nicht`);
+    if (!Array.isArray(s.konten) || !s.konten.length) throw fehler(400, "Die Sicherung enthält keine Konten");
+    const ids = new Set(), namen = new Set();
+    const neueKonten = s.konten.map((x) => {
+      if (!x || typeof x.id !== "string" || !ID.test(x.id) || !nameOk(x.name) || !["admin", "lernen"].includes(x.rolle)
+        || typeof x.salt !== "string" || !/^[0-9a-f]{16,128}$/.test(x.salt) || typeof x.hash !== "string" || !/^[0-9a-f]{128}$/.test(x.hash)) {
+        throw fehler(400, `Konto ${x && x.name ? `„${x.name}“` : ""} in der Sicherung ist ungültig`);
+      }
+      const n = x.name.trim().toLowerCase();
+      if (ids.has(x.id) || namen.has(n)) throw fehler(400, `Konto „${x.name}“ steht doppelt in der Sicherung`);
+      ids.add(x.id); namen.add(n);
+      return { id: x.id, name: x.name.trim(), rolle: x.rolle, salt: x.salt, hash: x.hash, erstellt: String(x.erstellt || new Date().toISOString()) };
+    });
+
+    const roh = s.aufgaben && typeof s.aufgaben === "object" ? s.aufgaben : {};
+    const aufgaben = {}, fehlerhaft = [];
+    for (const [id, a] of Object.entries(roh.aufgaben && typeof roh.aufgaben === "object" ? roh.aufgaben : {})) {
+      if (!ID.test(id)) { fehlerhaft.push(id); continue; }
+      try {
+        const sauber = saubereAufgabe(a);
+        const meta = {};
+        for (const f of META) if (a[f] !== undefined && a[f] !== null) meta[f] = a[f];
+        meta.version = Number.isInteger(meta.version) && meta.version > 0 ? meta.version : 1;
+        aufgaben[id] = { ...sauber, id, ...meta };
+      } catch { fehlerhaft.push(id); }
+    }
+    const neueBank = {
+      stand: (Number.isInteger(roh.stand) ? roh.stand : 0) + 1,
+      aufgaben,
+      korrekturen: Array.isArray(roh.korrekturen) ? roh.korrekturen.filter((x) => x && typeof x === "object").slice(-MAX_KORREKTUREN) : [],
+    };
+
+    const neueBewertungen = {};
+    for (const [id, b] of Object.entries(s.bewertungen && typeof s.bewertungen === "object" ? s.bewertungen : {})) {
+      if (!aufgaben[id] || !b || typeof b !== "object") continue;
+      const gut = Object.entries(b).filter(([kid, n]) => ids.has(kid) && Number.isInteger(n) && n >= 1 && n <= 5);
+      if (gut.length) neueBewertungen[id] = Object.fromEntries(gut);
+    }
+    const neueKalibrierung = {};
+    for (const [id, c] of Object.entries(s.kalibrierung && typeof s.kalibrierung === "object" ? s.kalibrierung : {})) {
+      if (!aufgaben[id] || !c || !Number.isFinite(c.d) || !Number.isInteger(c.n)) continue;
+      neueKalibrierung[id] = { d: c.d, n: c.n, zeiten: Array.isArray(c.zeiten) ? c.zeiten.filter(Number.isFinite).slice(-31) : [] };
+    }
+    const neueMeldungen = Array.isArray(s.meldungen) ? s.meldungen.filter((m) => m && typeof m === "object" && typeof m.id === "string" && typeof m.aufgabe === "string").slice(-2000) : [];
+    const neueInhalte = {};
+    for (const name of INHALTE) {
+      const i = s.inhalte && s.inhalte[name];
+      if (i && i.inhalt && typeof i.inhalt === "object" && !Array.isArray(i.inhalt)) neueInhalte[name] = i;
+    }
+    const neuerFortschritt = {};
+    for (const [kid, f] of Object.entries(s.fortschritt && typeof s.fortschritt === "object" ? s.fortschritt : {})) {
+      if (!ids.has(kid) || !f || typeof f !== "object") continue;
+      neuerFortschritt[kid] = {
+        rev: (Number.isInteger(f.rev) ? f.rev : 0) + 1,
+        settings: f.settings && typeof f.settings === "object" ? f.settings : {},
+        lists: Object.fromEntries(LISTEN.map((l) => [l, f.lists && f.lists[l] && typeof f.lists[l] === "object" ? f.lists[l] : {}])),
+      };
+    }
+    return { konten: neueKonten, bank: neueBank, bewertungen: neueBewertungen, kalibrierung: neueKalibrierung, meldungen: neueMeldungen, inhalte: neueInhalte, fortschritt: neuerFortschritt, fehlerhaft };
+  };
+
+  // Zusammenführen: Jedes Konto der Sicherung wird einem Konto hier zugeordnet ("<konto-id>"),
+  // neu angelegt ("neu", behält sein Passwort) oder ausgelassen ("aus"). Ohne Angabe gilt der Vorschlag:
+  // gleicher Name → dieses Konto, sonst neu. Hier vorhandene Konten, Passwörter und Anmeldungen bleiben.
+  const vorschlag = (q) => {
+    const z = konten.find((x) => x.name.toLowerCase() === q.name.toLowerCase());
+    return z ? z.id : "neu";
+  };
+  const spaeter = (x, y) => String((x && x.last) || (x && x.created) || "") > String((y && y.last) || (y && y.created) || "");
+  // Lernstand: je Aufgabe gilt die zuletzt geübte Fassung, Tageszähler nehmen den größeren Wert,
+  // eigene Karten, Lektionen und Material kommen dazu. Mehrfaches Einspielen ändert nichts weiter.
+  const fortschrittMischen = (ziel, quelle) => {
+    const lists = {};
+    for (const l of LISTEN) {
+      const z = { ...ziel.lists[l] }, q = quelle.lists[l] || {};
+      for (const [id, w] of Object.entries(q)) {
+        if (!w || typeof w !== "object") continue;
+        if (!z[id]) z[id] = w;
+        else if (l === "days") z[id] = Object.fromEntries([...new Set([...Object.keys(z[id]), ...Object.keys(w)])].map((f) => [f, typeof w[f] === "number" && typeof z[id][f] === "number" ? Math.max(w[f], z[id][f]) : z[id][f] ?? w[f]]));
+        else if (l === "state" && spaeter(w, z[id])) z[id] = w;
+      }
+      lists[l] = z;
+    }
+    return { rev: Math.max(ziel.rev, quelle.rev) + 1, settings: Object.keys(ziel.settings || {}).length ? ziel.settings : quelle.settings, lists };
+  };
+
+  const zusammenfuehren = (s, zuordnung = {}, { inhalteUebernehmen = false, schreiben = false, k } = {}) => {
+    const neu = pruefeSicherung(s);
+    if (!zuordnung || typeof zuordnung !== "object") zuordnung = {};
+    const map = {}, neueKonten = [], bericht = { konten: { neu: 0, zusammengefuehrt: 0, ausgelassen: 0 }, aufgaben: { neu: 0, aktualisiert: 0, vorhanden: 0 }, lernstaende: 0, meldungen: 0, inhalte: [], fehlerhaft: neu.fehlerhaft };
+    const vergeben = new Set(konten.map((x) => x.name.toLowerCase()));
+    const ids = new Set(konten.map((x) => x.id));
+    for (const q of neu.konten) {
+      const z = zuordnung[q.id] ?? vorschlag(q);
+      if (z === "aus") { map[q.id] = null; bericht.konten.ausgelassen++; continue; }
+      if (z === "neu") {
+        if (vergeben.has(q.name.toLowerCase())) throw fehler(409, `Den Namen „${q.name}“ gibt es hier schon. Ordne das Konto zu oder lass es aus.`);
+        vergeben.add(q.name.toLowerCase());
+        const id = ids.has(q.id) ? neueId("k") : q.id;
+        ids.add(id);
+        neueKonten.push({ ...q, id });
+        map[q.id] = id;
+        bericht.konten.neu++;
+        continue;
+      }
+      if (!konten.some((x) => x.id === z)) throw fehler(400, `Zuordnung für „${q.name}“: Konto gibt es hier nicht`);
+      map[q.id] = z;
+      bericht.konten.zusammengefuehrt++;
+    }
+
+    const aufgaben = { ...bank.aufgaben }, kalib = { ...kalibrierung }, uebernommen = new Set();
+    for (const [id, a] of Object.entries(neu.bank.aufgaben)) {
+      const q = { ...a };
+      if (q.vonId) { if (map[q.vonId]) q.vonId = map[q.vonId]; else delete q.vonId; }
+      const alt = aufgaben[id];
+      if (!alt) bericht.aufgaben.neu++;
+      else if (q.version > alt.version) bericht.aufgaben.aktualisiert++;
+      else { bericht.aufgaben.vorhanden++; continue; }
+      aufgaben[id] = q;
+      uebernommen.add(id);
+      if (neu.kalibrierung[id]) kalib[id] = neu.kalibrierung[id]; else delete kalib[id];
+    }
+    const schonKorr = new Set(bank.korrekturen.map((x) => `${x.id}|${x.version}|${x.zeit}`));
+    const korrekturen = [...bank.korrekturen, ...neu.bank.korrekturen.filter((x) => !schonKorr.has(`${x.id}|${x.version}|${x.zeit}`))]
+      .sort((x, y) => String(x.zeit || "").localeCompare(String(y.zeit || ""))).slice(-MAX_KORREKTUREN);
+
+    const bew = JSON.parse(JSON.stringify(bewertungen));
+    for (const [id, b] of Object.entries(neu.bewertungen)) {
+      if (!aufgaben[id]) continue;
+      for (const [qk, n] of Object.entries(b)) {
+        const zk = map[qk];
+        if (!zk) continue;
+        const e = (bew[id] = bew[id] || {});
+        if (!e[zk]) e[zk] = n;
+      }
+    }
+
+    const schonMeld = new Set(meldungen.map((m) => m.id));
+    const neueMeldungen = neu.meldungen.filter((m) => !schonMeld.has(m.id));
+    bericht.meldungen = neueMeldungen.length;
+
+    const inhalte = {};
+    for (const name of INHALTE) {
+      if (!neu.inhalte[name]) continue;
+      if (inhalteUebernehmen || !lies(inhaltDatei(name), null)) { inhalte[name] = neu.inhalte[name]; bericht.inhalte.push(name); }
+    }
+
+    const fort = {};
+    for (const [qk, f] of Object.entries(neu.fortschritt)) {
+      const zk = map[qk];
+      if (!zk) continue;
+      const basis = fort[zk] || (neueKonten.some((x) => x.id === zk) ? { rev: 0, settings: {}, lists: Object.fromEntries(LISTEN.map((l) => [l, {}])) } : fortschritt(zk));
+      fort[zk] = fortschrittMischen(basis, f);
+    }
+    bericht.lernstaende = Object.keys(fort).length;
+    if (!schreiben) return bericht;
+
+    // Vorher den Stand sichern, dann alles schreiben
+    const zeit = new Date().toISOString().replace(/[:.]/g, "-");
+    const alt = path.join(dir, "vor-import", zeit);
+    fs.mkdirSync(alt, { recursive: true });
+    for (const n of ["konten.json", "aufgaben.json", "bewertungen.json", "meldungen.json", "kalibrierung.json", "inhalte", "fortschritt"]) {
+      if (fs.existsSync(datei(n))) fs.cpSync(datei(n), path.join(alt, n), { recursive: true });
+    }
+    konten = [...konten, ...neueKonten];
+    bank = { stand: bank.stand + 1, aufgaben, korrekturen };
+    meldungen = [...meldungen, ...neueMeldungen].sort((x, y) => String(x.zeit || "").localeCompare(String(y.zeit || ""))).slice(-2000);
+    for (const id of Object.keys(bewertungen)) delete bewertungen[id];
+    Object.assign(bewertungen, bew);
+    for (const id of Object.keys(kalibrierung)) delete kalibrierung[id];
+    Object.assign(kalibrierung, kalib);
+    for (const [kid, f] of Object.entries(fort)) { cache.set(kid, f); atomar(fortschrittDatei(kid), JSON.stringify(f)); }
+    for (const [name, i] of Object.entries(inhalte)) atomar(inhaltDatei(name), JSON.stringify(i));
+    sichereKonten(); sichereBank(); sichereMeldungen(); sichereBewertungen();
+    atomar(datei("kalibrierung.json"), JSON.stringify(kalibrierung));
+    console.log(`Lernen: Sicherung von „${s.von || "?"}“ zusammengeführt durch ${k ? k.name : "?"}, alter Stand in vor-import/${zeit}`);
+    return { ok: true, ...bericht, alterStand: `vor-import/${zeit}` };
+  };
+
+  // Vorab-Check: Konten der Sicherung mit Vorschlag, Konten hier und was beim Einspielen passieren würde
+  const sicherungPruefen = (s, zuordnung, opts) => {
+    const neu = pruefeSicherung(s);
+    return {
+      quelle: { von: s.von || "", erstellt: s.erstellt || "" },
+      konten: neu.konten.map((q) => ({ id: q.id, name: q.name, rolle: q.rolle, vorschlag: vorschlag(q), lernstand: !!neu.fortschritt[q.id] })),
+      hier: konten.map(oeffentlich),
+      bericht: zusammenfuehren(s, zuordnung, opts),
+    };
+  };
+
   // ---- HTTP ----
   const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
 
@@ -491,6 +706,20 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "" }) 
         atomar(f, text);
         return json(res, 200, { ok: true, bytes: Buffer.byteLength(text) }), true;
       }
+    }
+
+    if (r[0] === "sicherung" && r.length === 1) {
+      admin(k);
+      if (m === "GET") return json(res, 200, sicherungErstellen(k)), true;
+      if (m === "POST") {
+        const b = (await lesen(req, MAX_SICHERUNG)) || {};
+        return json(res, 200, zusammenfuehren(b.sicherung, b.zuordnung, { inhalteUebernehmen: !!b.inhalte, schreiben: true, k })), true;
+      }
+    }
+    if (r[0] === "sicherung" && r[1] === "pruefen" && r.length === 2 && m === "POST") {
+      admin(k);
+      const b = (await lesen(req, MAX_SICHERUNG)) || {};
+      return json(res, 200, sicherungPruefen(b.sicherung, b.zuordnung, { inhalteUebernehmen: !!b.inhalte })), true;
     }
 
     if (r[0] === "app" && r.length === 1 && m === "PUT") {

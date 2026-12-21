@@ -288,3 +288,95 @@ test("Web-App offline: Service Worker, Manifest und Antje-Symbole ohne Anmeldung
     await u.ende();
   }
 });
+
+test("Sicherung: Admin führt alles auf einem anderen Server zusammen, Konten werden zugeordnet", async () => {
+  const a = await umgebung();
+  const b = await umgebung({ adminName: "Neu", adminPasswort: "anderes-123" });
+  try {
+    const admin = await a.anmelden("Momo", "geheim-123");
+    await a.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    await a.post("/api/lernen/konten", { name: "Tom", passwort: "tomtom-123" }, admin);
+    const lea = await a.anmelden("Lea", "lernen-123");
+    const tom = await a.anmelden("Tom", "tomtom-123");
+    await a.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "u1", type: "card", q: "Frage?", a: "Antwort" }] }, lea);
+    await a.post("/api/lernen/aufgaben/u1/bewertung", { sterne: 4 }, lea);
+    await a.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "state", id: "u1", wert: { box: 3, last: "2026-12-20T10:00:00Z" } }, { liste: "days", id: "2026-12-20", wert: { n: 5, ok: 4 } }] }, lea);
+    await a.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "cards", id: "c1", wert: { q: "Toms Karte" } }] }, tom);
+    await a.post("/api/lernen/meldungen", { aufgabe: "u1", text: "Tippfehler" }, lea);
+    await a.post("/api/lernen/inhalte/moodle", { inhalt: { kurse: [1] } }, admin, "PUT");
+
+    // Nur Admins
+    assert.equal((await a.req("/api/lernen/sicherung", { token: lea })).status, 403);
+    const s = (await a.req("/api/lernen/sicherung", { token: admin })).body;
+    assert.equal(s.format, "pruefungsplaner-sicherung");
+    assert.equal(s.konten.length, 3);
+    assert.equal(s.tokens, undefined);
+
+    // Ziel hat schon eigene Konten: „lea“ (anderes Passwort, eigener Lernstand) und Max
+    const neu = await b.anmelden("Neu", "anderes-123");
+    const leaB = (await b.post("/api/lernen/konten", { name: "lea", passwort: "anders-456" }, neu)).body;
+    const max = (await b.post("/api/lernen/konten", { name: "Max", passwort: "maxmax-123" }, neu)).body;
+    const leaBTok = await b.anmelden("lea", "anders-456");
+    await b.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "state", id: "u1", wert: { box: 1, last: "2026-12-01T10:00:00Z" } }, { liste: "state", id: "x9", wert: { box: 2 } }, { liste: "days", id: "2026-12-20", wert: { n: 2, ok: 7 } }] }, leaBTok);
+
+    assert.equal((await b.post("/api/lernen/sicherung/pruefen", { sicherung: { format: "etwas" } }, neu)).status, 400);
+    assert.equal((await b.post("/api/lernen/sicherung/pruefen", { sicherung: s }, leaBTok)).status, 403);
+    const p = (await b.post("/api/lernen/sicherung/pruefen", { sicherung: s }, neu)).body;
+    const q = Object.fromEntries(p.konten.map((x) => [x.name, x]));
+    assert.equal(q.Lea.vorschlag, leaB.id); // gleicher Name, Groß/klein egal
+    assert.equal(q.Momo.vorschlag, "neu");
+    assert.equal(p.hier.length, 3);
+    assert.deepEqual(p.bericht.konten, { neu: 2, zusammengefuehrt: 1, ausgelassen: 0 });
+    // Der Check schreibt nichts
+    assert.equal((await b.req("/api/lernen/konten", { token: neu })).body.length, 3);
+
+    // Name schon vergeben → nicht neu anlegen
+    assert.equal((await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { [q.Lea.id]: "neu" } }, neu)).status, 409);
+    assert.equal((await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { [q.Lea.id]: "gibtsnicht" } }, neu)).status, 400);
+
+    // Tom gehört von Hand zu Max
+    const r = await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { [q.Tom.id]: max.id } }, neu);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.konten, { neu: 1, zusammengefuehrt: 2, ausgelassen: 0 });
+    assert.equal(r.body.aufgaben.neu, 1);
+    assert.deepEqual(r.body.inhalte, ["moodle"]);
+    assert.ok(fs.existsSync(path.join(b.dataDir, "lernen", r.body.alterStand, "konten.json")));
+
+    // Konten und Anmeldungen hier bleiben, Momo kommt mit altem Passwort dazu
+    assert.equal((await b.req("/api/lernen/ich", { token: neu })).status, 200);
+    assert.equal((await b.req("/api/lernen/ich", { token: leaBTok })).status, 200);
+    assert.equal((await b.post("/api/lernen/anmelden", { name: "Lea", passwort: "lernen-123" })).status, 401);
+    const momo = await b.anmelden("Momo", "geheim-123");
+    assert.ok(momo);
+    assert.equal((await b.req("/api/lernen/konten", { token: neu })).body.length, 4);
+
+    // Lernstand zusammengeführt: zuletzt geübte Fassung gewinnt, eigene Einträge bleiben, Tageszähler das Maximum
+    const f = (await b.req("/api/lernen/fortschritt", { token: leaBTok })).body;
+    assert.equal(f.lists.state.u1.box, 3);
+    assert.equal(f.lists.state.x9.box, 2);
+    assert.deepEqual([f.lists.days["2026-12-20"].n, f.lists.days["2026-12-20"].ok], [5, 7]);
+    const maxTok = await b.anmelden("Max", "maxmax-123");
+    assert.equal((await b.req("/api/lernen/fortschritt", { token: maxTok })).body.lists.cards.c1.q, "Toms Karte");
+
+    // Aufgabe gehört jetzt der zugeordneten lea: sie darf sie ändern, Sterne sind ihre
+    const auf = (await b.req("/api/lernen/aufgaben", { token: leaBTok })).body;
+    assert.equal(auf.aufgaben[0].sterne, 4);
+    assert.deepEqual(auf.meineSterne, { u1: 4 });
+    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "Neue Antwort" } }, leaBTok, "PUT")).status, 200);
+    assert.equal((await b.req("/api/lernen/meldungen", { token: neu })).body.length, 1);
+    assert.deepEqual((await b.req("/api/lernen/inhalte/moodle", { token: maxTok })).body.inhalt, { kurse: [1] });
+
+    // Nochmal einspielen verdoppelt nichts; die hier korrigierte Aufgabe (höhere Version) bleibt
+    const r2 = (await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { [q.Tom.id]: max.id, [q.Momo.id]: "aus" } }, neu)).body;
+    assert.deepEqual(r2.konten, { neu: 0, zusammengefuehrt: 2, ausgelassen: 1 });
+    assert.deepEqual(r2.aufgaben, { neu: 0, aktualisiert: 0, vorhanden: 1 });
+    assert.equal(r2.meldungen, 0);
+    assert.equal((await b.req("/api/lernen/konten", { token: neu })).body.length, 4);
+    assert.equal((await b.req("/api/lernen/meldungen", { token: neu })).body.length, 1);
+
+    // Übersteht einen Neustart
+    await b.neustart();
+    assert.equal((await b.req("/api/lernen/fortschritt", { token: leaBTok })).body.lists.state.u1.box, 3);
+    assert.equal((await b.req("/api/lernen/aufgaben", { token: leaBTok })).body.aufgaben[0].a, "Neue Antwort");
+  } finally { await a.ende(); await b.ende(); }
+});

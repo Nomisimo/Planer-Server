@@ -74,6 +74,9 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
 | `GET /api/lernen/inhalte/:name`, `PUT …` | `moodle` (Kurs-Links) und `nachschlagewerk`: lesen alle Angemeldeten, `PUT { inhalt }` nur Admins. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
+| `GET /api/lernen/sicherung` | Admin: alles vom Prüfungsplaner als eine Datei (Konten mit Passwort-Hashes, Aufgaben, Lernstände, Sterne, Meldungen, Kalibrierung, Moodle-Links, Lexikon). Ohne Anmelde-Tokens und ohne Web-App |
+| `POST /api/lernen/sicherung/pruefen` | Admin: Vorab-Check `{ sicherung, zuordnung?, inhalte? }` → Konten der Sicherung mit Vorschlag (gleicher Name → dieses Konto, sonst `"neu"`), Konten hier und was passieren würde. Schreibt nichts |
+| `POST /api/lernen/sicherung` | Admin: Sicherung **zusammenführen** `{ sicherung, zuordnung: { <konto-id der Sicherung>: "<konto-id hier>" \| "neu" \| "aus" }, inhalte }`. Konten, Passwörter und Anmeldungen hier bleiben; neue Konten behalten ihr Passwort. Aufgaben: neue kommen dazu, vorhandene nur bei höherer Version. Lernstand: je Aufgabe gilt die zuletzt geübte Fassung, Tageszähler das Maximum, eigene Karten kommen dazu. Moodle-Links und Lexikon nur, wenn hier noch keine sind oder `inhalte: true`. Der alte Stand bleibt in `DATA_DIR/lernen/vor-import/<zeit>/`. Bis 200 MB, ein Reverse-Proxy davor braucht ein passendes Limit (nginx `client_max_body_size`) |
 
 ## Einbinden in eine App
 
