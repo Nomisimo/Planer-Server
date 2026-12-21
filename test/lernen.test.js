@@ -18,7 +18,15 @@ const umgebung = async (lernen = {}, opts = {}) => {
   const post = (p, body, token, method = "POST") => req(p, { method, body: JSON.stringify(body), token });
   const anmelden = async (name, passwort) => (await post("/api/lernen/anmelden", { name, passwort })).body.token;
   const neustart = async () => { await srv.stop(); srv = await start(); };
-  return { req, post, anmelden, neustart, dataDir, ende: () => srv.stop() };
+  // Einreichen und gleich freigeben (Admin). Liefert die Antwort aufs Einreichen und danach die Aufgabe.
+  const frei = async (p, body, token, method = "POST", opts = {}) => {
+    const e = await post(p, body, token, method);
+    const id = e.body.meldung === undefined ? e.body.id : e.body.meldung;
+    if (e.status === 202 && id) assert.equal((await post(`/api/lernen/meldungen/${id}/freigeben`, opts, token)).status, 200);
+    return e;
+  };
+  const aufgabe = async (id, token) => (await req("/api/lernen/aufgaben", { token })).body.aufgaben.find((a) => a.id === id);
+  return { req, post, frei, aufgabe, anmelden, neustart, dataDir, ende: () => srv.stop() };
 };
 
 test("Konten: Admin aus Umgebung, nur Admin legt an, falsches Passwort und Fremdzugriff scheitern", async () => {
@@ -67,67 +75,186 @@ test("Zu viele Fehlversuche sperren die IP für 15 Minuten", async () => {
   } finally { await u.ende(); }
 });
 
-test("Aufgaben: Import durch alle, Korrektur erhöht Version und landet im Log, fremde Aufgaben bleiben geschützt", async () => {
+const BASIS = [
+  { id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I", erkl: "Ohmsches Gesetz", autor: "Grundbestand", agent: "Claude", calc: true, ergebnis: { wert: 7.25, einheit: "A" } },
+  { id: "m001", type: "mc", lf: "lf8", topic: "Ohm", q: "Einheit von R?", a: "Ohm", options: ["Ohm", "Volt", "Watt"] },
+];
+
+test("Aufgaben ändern nur Admins, und erst die Freigabe macht eine Änderung gültig", async () => {
   const u = await umgebung();
   try {
     const admin = await u.anmelden("Momo", "geheim-123");
     await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
-    await u.post("/api/lernen/konten", { name: "Ben", passwort: "lernen-123" }, admin);
     const lea = await u.anmelden("Lea", "lernen-123");
-    const ben = await u.anmelden("Ben", "lernen-123");
 
-    const basis = [
-      { id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I", erkl: "Ohmsches Gesetz", autor: "Grundbestand", agent: "Claude", calc: true, ergebnis: { wert: 7.25, einheit: "A" } },
-      { id: "m001", type: "mc", lf: "lf8", topic: "Ohm", q: "Einheit von R?", a: "Ohm", options: ["Ohm", "Volt", "Watt"] },
-      { id: "kaputt", type: "card", q: "ohne Lösung" },
-    ];
-    const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: basis }, admin);
-    assert.deepEqual(imp.body, { neu: 2, aktualisiert: 0, grafik: 0, unveraendert: 0, fremd: [], fehlerhaft: ["kaputt"] });
-    assert.equal((await u.post("/api/lernen/aufgaben/import", { aufgaben: basis }, admin)).body.unveraendert, 2);
+    // Import: ein Eintrag im Pool, noch keine Aufgabe
+    const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: [...BASIS, { id: "kaputt", type: "card", q: "ohne Lösung" }] }, admin);
+    assert.equal(imp.status, 202);
+    const { meldung, ...zahlen } = imp.body;
+    assert.deepEqual(zahlen, { neu: 2, aktualisiert: 0, grafik: 0, unveraendert: 0, fremd: [], fehlerhaft: ["kaputt"] });
+    assert.equal((await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.length, 0);
+    assert.equal((await u.req("/api/lernen/stand", { token: admin })).body.offen, 1);
+    assert.equal((await u.req("/api/lernen/stand", { token: lea })).body.offen, undefined);
+    const paket = (await u.req(`/api/lernen/meldungen/${meldung}`, { token: admin })).body;
+    assert.deepEqual(paket.aufgaben.map((x) => [x.id, x.art, x.konflikt]), [["b001", "neu", false], ["m001", "neu", false]]);
+    await u.neustart(); // der Pool übersteht einen Neustart
+    assert.equal((await u.post(`/api/lernen/meldungen/${meldung}/freigeben`, {}, lea)).status, 403);
+    assert.deepEqual((await u.post(`/api/lernen/meldungen/${meldung}/freigeben`, {}, admin)).body.neu, 2);
+    assert.equal((await u.post(`/api/lernen/meldungen/${meldung}/freigeben`, {}, admin)).status, 409);
+    assert.equal((await u.post("/api/lernen/aufgaben/import", { aufgaben: BASIS }, admin)).body.meldung, null);
 
-    // Lea lädt eigene Aufgaben hoch und darf sie später neu hochladen, aber nicht die des Admins
-    const leas = [{ id: "lea.s1", type: "open", lf: "lf1", topic: "Rigging", kontext: "Szenario: Traverse 8 m", q: "Welche Last?", a: "250 kg", autor: "Lea", agent: "ChatGPT" }];
-    assert.equal((await u.post("/api/lernen/aufgaben/import", { aufgaben: leas }, lea)).body.neu, 1);
-    const zweite = await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ ...leas[0], a: "260 kg" }, { ...basis[0], a: "falsch" }] }, lea);
-    assert.equal(zweite.body.aktualisiert, 1);
-    assert.deepEqual(zweite.body.fremd, ["b001"]);
-    assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "x" } }, lea, "PUT")).status, 403);
-    assert.equal((await u.req("/api/lernen/aufgaben/lea.s1", { method: "DELETE", token: ben })).status, 403);
+    // Lernkonten: nichts hochladen, ändern, verbergen oder nachsehen
+    for (const [p, b, m] of [
+      ["aufgaben/import", { aufgaben: BASIS }, "POST"], ["aufgaben", { aufgabe: BASIS[0] }, "POST"], ["aufgaben/b001", { aufgabe: { a: "x" } }, "PUT"], ["aufgaben/b001", {}, "DELETE"],
+      ["aufgaben/b001/wiederherstellen", {}, "POST"], ["lexikon", { eintrag: { id: "x", titel: "X", text: "x" } }, "POST"], ["inhalte/moodle", { inhalt: {} }, "PUT"],
+    ]) assert.equal((await u.post(`/api/lernen/${p}`, b, lea, m)).status, 403, `${m} ${p}`);
+    assert.equal((await u.req("/api/lernen/verlauf", { token: lea })).status, 403);
+    assert.equal((await u.req("/api/lernen/verlauf/aufgabe/b001", { token: lea })).status, 403);
 
+    // Auch die Änderung eines Admins wartet auf die Freigabe
     const vorher = (await u.req("/api/lernen/stand", { token: lea })).body.aufgaben;
-    const kor = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "U = R · I" }, notiz: "Formel vollständig" }, admin, "PUT");
-    assert.equal(kor.body.version, 2);
-    assert.equal(kor.body.erkl, "Ohmsches Gesetz");
-    assert.deepEqual(kor.body.ergebnis, { wert: 7.25, einheit: "A" });
-    // Tippfehler ohne Zurücksetzen: Version bleibt
-    assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { erkl: "Ohmsches Gesetz." }, zuruecksetzen: false }, admin, "PUT")).body.version, 2);
-    // Nur die Grafik geändert: keine Korrektur, Version bleibt, auch beim Import
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>{{U}} V</text></svg>';
-    const g = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { bild: svg } }, admin, "PUT");
-    assert.equal(g.body.version, 2);
-    assert.equal(g.body.bild, svg);
-    const gi = await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ ...basis[0], a: "U = R · I", erkl: "Ohmsches Gesetz.", bild: svg.replace("V", "Volt") }] }, admin);
-    assert.equal(gi.body.grafik, 1);
-    // Dynamische Felder werden gespeichert und zählen als Inhalt
-    const d = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { variablen: { U: { werte: [12, 24] } }, berechnet: { I: { formel: "U / 4" } } } }, admin, "PUT");
-    assert.equal(d.body.version, 3);
-    assert.deepEqual(d.body.variablen, { U: { werte: [12, 24] } });
+    const e = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "U = R · I" }, notiz: "Formel vollständig" }, admin, "PUT");
+    assert.equal(e.status, 202);
+    assert.deepEqual([e.body.aenderung, e.body.basis], [{ a: "U = R · I" }, { a: "R · I" }]);
+    assert.equal((await u.aufgabe("b001", lea)).a, "R · I");
+    assert.equal((await u.post(`/api/lernen/meldungen/${e.body.id}/freigeben`, {}, admin)).status, 200);
+    const b = await u.aufgabe("b001", lea);
+    assert.deepEqual([b.a, b.version, b.erkl, b.ergebnis], ["U = R · I", 2, "Ohmsches Gesetz", { wert: 7.25, einheit: "A" }]);
+    assert.ok((await u.req("/api/lernen/stand", { token: lea })).body.aufgaben > vorher);
+    assert.equal((await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "U = R · I" } }, admin, "PUT")).status, 400); // nichts geändert
 
-    const neu = await u.post("/api/lernen/aufgaben", { aufgabe: { type: "card", lf: "lf1", topic: "Rigging", q: "WLL?", a: "Working Load Limit" } }, ben);
-    assert.equal(neu.status, 201);
-    await u.req("/api/lernen/aufgaben/m001", { method: "DELETE", token: admin });
+    // Tippfehler ohne Zurücksetzen, nur die Grafik (auch per Import): Version bleibt
+    await u.frei("/api/lernen/aufgaben/b001", { aufgabe: { erkl: "Ohmsches Gesetz." }, zuruecksetzen: false }, admin, "PUT");
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>{{U}} V</text></svg>';
+    await u.frei("/api/lernen/aufgaben/b001", { aufgabe: { bild: svg } }, admin, "PUT");
+    assert.deepEqual([(await u.aufgabe("b001", lea)).version, (await u.aufgabe("b001", lea)).bild], [2, svg]);
+    const gi = await u.frei("/api/lernen/aufgaben/import", { aufgaben: [{ ...BASIS[0], a: "U = R · I", erkl: "Ohmsches Gesetz.", bild: svg.replace("V", "Volt") }] }, admin);
+    assert.equal(gi.body.grafik, 1);
+    assert.equal((await u.aufgabe("b001", lea)).version, 2);
+    // Eine korrigierte Quelle setzt niemanden zurück
+    await u.frei("/api/lernen/aufgaben/b001", { aufgabe: { quelle: "DIN VDE 0100 – https://example.org/a.pdf" } }, admin, "PUT");
+    assert.equal((await u.aufgabe("b001", lea)).version, 2);
+    // Dynamische Felder zählen als Inhalt
+    await u.frei("/api/lernen/aufgaben/b001", { aufgabe: { variablen: { U: { werte: [12, 24] } }, berechnet: { I: { formel: "U / 4" } } } }, admin, "PUT");
+    assert.deepEqual([(await u.aufgabe("b001", lea)).version, (await u.aufgabe("b001", lea)).variablen], [3, { U: { werte: [12, 24] } }]);
+
+    // Neue Aufgabe, verbergen und wieder zeigen
+    const neu = await u.frei("/api/lernen/aufgaben", { aufgabe: { type: "card", lf: "lf1", topic: "Rigging", q: "WLL?", a: "Working Load Limit" } }, admin);
+    assert.equal((await u.aufgabe(neu.body.aufgabe, lea)).von, "Momo");
+    await u.frei("/api/lernen/aufgaben/m001", {}, admin, "DELETE");
+    assert.equal((await u.aufgabe("m001", lea)).verborgen, true);
+    await u.frei("/api/lernen/aufgaben/m001/wiederherstellen", {}, admin);
+    assert.equal((await u.aufgabe("m001", lea)).verborgen, undefined);
+    assert.equal((await u.post("/api/lernen/aufgaben", { aufgabe: { type: "mc", q: "x", a: "y", options: ["y"] } }, admin)).status, 400);
+
+    // Ablehnen ändert nichts
+    const weg = await u.post("/api/lernen/aufgaben/b001", { aufgabe: { a: "falsch" } }, admin, "PUT");
+    assert.equal((await u.post(`/api/lernen/meldungen/${weg.body.id}/ablehnen`, { grund: "stimmt nicht" }, admin)).body.status, "abgelehnt");
+    assert.equal((await u.aufgabe("b001", lea)).a, "U = R · I");
 
     const liste = (await u.req("/api/lernen/aufgaben", { token: lea })).body;
-    assert.ok(liste.stand > vorher);
-    assert.equal(liste.aufgaben.length, 4);
-    assert.equal(liste.aufgaben.find((a) => a.id === "m001").verborgen, true);
-    const s1 = liste.aufgaben.find((a) => a.id === "lea.s1");
-    assert.deepEqual([s1.a, s1.version, s1.autor, s1.agent, s1.kontext], ["260 kg", 2, "Lea", "ChatGPT", "Szenario: Traverse 8 m"]);
-    assert.deepEqual(liste.korrekturen.map((k) => [k.id, k.version, k.notiz]), [["lea.s1", 2, "Neue Fassung aus Import-Datei"], ["b001", 2, "Formel vollständig"], ["b001", 3, ""]]);
+    assert.deepEqual(liste.korrekturen.map((k) => [k.id, k.version, k.notiz, k.von]), [["b001", 2, "Formel vollständig", "Momo"], ["b001", 3, "", "Momo"]]);
 
-    assert.equal((await u.post("/api/lernen/aufgaben", { aufgabe: { type: "mc", q: "x", a: "y", options: ["y"] } }, admin)).status, 400);
+    // Verlauf: neueste zuerst, mit altem und neuem Wert, auch nach Neustart
     await u.neustart();
-    assert.equal((await u.req("/api/lernen/aufgaben", { token: lea })).body.aufgaben.find((a) => a.id === "b001").version, 3);
+    const v = (await u.req("/api/lernen/verlauf/aufgabe/b001", { token: admin })).body;
+    assert.deepEqual(v.map((x) => [x.art, x.version, Object.keys(x.felder || {})]), [
+      ["aendern", 3, ["variablen", "berechnet"]], ["aendern", 2, ["quelle"]], ["aendern", 2, ["bild"]], ["aendern", 2, ["bild"]], ["aendern", 2, ["erkl"]], ["aendern", 2, ["a"]], ["neu", 1, []],
+    ]);
+    assert.deepEqual([v[5].felder.a, v[5].von, v[5].freigabe, v[5].notiz], [{ alt: "R · I", neu: "U = R · I" }, "Momo", "Momo", "Formel vollständig"]);
+    const alle = (await u.req("/api/lernen/verlauf", { token: admin })).body;
+    assert.equal(alle.length, 11);
+    assert.deepEqual([alle[0].art, alle[0].ziel], ["zeigen", "aufgabe:m001"]);
+    assert.equal((await u.aufgabe("b001", lea)).version, 3);
+  } finally { await u.ende(); }
+});
+
+test("Pool: Vorschläge von Lernenden anpassen und freigeben, überholte Änderungen warnen", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    for (const name of ["Lea", "Ben"]) await u.post("/api/lernen/konten", { name, passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+    const ben = await u.anmelden("Ben", "lernen-123");
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: BASIS }, admin);
+
+    const m1 = (await u.post("/api/lernen/meldungen", { aufgabe: "m001", text: "Zeichen fehlt", vorschlag: { a: "Ohm (Ω)" } }, lea)).body;
+    const m2 = (await u.post("/api/lernen/meldungen", { aufgabe: "m001", text: "Volt ist verwirrend", vorschlag: { a: "Ω" } }, ben)).body;
+    const m3 = (await u.post("/api/lernen/meldungen", { aufgabe: "b001", text: "Einheit fehlt" }, ben)).body;
+    assert.deepEqual(m1.aenderung, { a: "Ohm (Ω)", options: ["Ohm (Ω)", "Volt", "Watt"] });
+
+    assert.equal((await u.post(`/api/lernen/meldungen/${m1.id}/freigeben`, {}, admin)).status, 200);
+    let t = await u.aufgabe("m001", lea);
+    assert.deepEqual([t.a, t.options[0], t.version, t.geaendertVon], ["Ohm (Ω)", "Ohm (Ω)", 2, "Lea"]);
+
+    // Bens Vorschlag bezieht sich auf die alte Fassung
+    assert.equal((await u.post(`/api/lernen/meldungen/${m2.id}/freigeben`, {}, admin)).status, 409);
+    assert.equal((await u.post(`/api/lernen/meldungen/${m2.id}/freigeben`, { trotzdem: true, zuruecksetzen: false }, admin)).status, 200);
+    t = await u.aufgabe("m001", lea);
+    assert.deepEqual([t.a, t.version], ["Ω", 2]);
+
+    // Hinweis ohne Vorschlag: nichts freizugeben, bis ein Admin ihn ausarbeitet. Es bleibt derselbe Eintrag.
+    assert.equal((await u.post(`/api/lernen/meldungen/${m3.id}/freigeben`, {}, admin)).status, 400);
+    assert.equal((await u.post("/api/lernen/aufgaben/m001", { aufgabe: { a: "x" }, meldung: m3.id }, admin, "PUT")).status, 400);
+    const an = (await u.post("/api/lernen/aufgaben/b001", { aufgabe: { q: "U = ? (in V)" }, meldung: m3.id }, admin, "PUT")).body;
+    assert.deepEqual([an.id, an.von, an.bearbeitet, an.text], [m3.id, "Ben", "Momo", "Einheit fehlt"]);
+    assert.equal((await u.aufgabe("b001", lea)).q, "U = ?");
+    await u.post(`/api/lernen/meldungen/${m3.id}/freigeben`, {}, admin);
+    assert.equal((await u.aufgabe("b001", lea)).q, "U = ? (in V)");
+    const v = (await u.req("/api/lernen/verlauf/aufgabe/b001", { token: admin })).body[0];
+    assert.deepEqual([v.von, v.bearbeitet, v.freigabe, v.notiz], ["Ben", "Momo", "Momo", "Einheit fehlt"]);
+
+    // Lernende sehen nur ihre eigenen Meldungen und was daraus wurde
+    const bens = (await u.req("/api/lernen/meldungen", { token: ben })).body;
+    assert.deepEqual(bens.map((x) => [x.id, x.status]), [[m2.id, "frei"], [m3.id, "frei"]]);
+    assert.equal(bens[0].aenderung, undefined);
+
+    // Paket: seit dem Hochladen geänderte Aufgaben bleiben draußen, außer man wählt sie aus
+    const p = (await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ ...BASIS[0], a: "neu 1" }, { ...BASIS[1], q: "R in?" }] }, admin)).body.meldung;
+    await u.frei("/api/lernen/aufgaben/b001", { aufgabe: { a: "zwischendurch" } }, admin, "PUT");
+    const d = (await u.req(`/api/lernen/meldungen/${p}`, { token: admin })).body.aufgaben;
+    assert.deepEqual(d.map((x) => [x.id, x.konflikt]), [["b001", true], ["m001", false]]);
+    assert.deepEqual(d[0].basis.a, "zwischendurch");
+    const r = (await u.post(`/api/lernen/meldungen/${p}/freigeben`, {}, admin)).body;
+    assert.deepEqual([r.aktualisiert, r.ausgelassen], [1, ["b001"]]);
+    assert.equal((await u.aufgabe("b001", lea)).a, "zwischendurch");
+    assert.equal(fs.readdirSync(path.join(u.dataDir, "lernen", "pool")).length, 0);
+  } finally { await u.ende(); }
+});
+
+test("Lexikon: Einträge einzeln ändern, ausblenden und entfernen, mit Freigabe und Verlauf", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const eintraege = async () => ((await u.req("/api/lernen/inhalte/nachschlagewerk", { token: admin })).body.inhalt || { eintraege: [] }).eintraege;
+    const stand = async () => (await u.req("/api/lernen/stand", { token: admin })).body.inhalte;
+    const e = { id: "brandklassen", titel: "Brandklassen", fach: "planorg", stichworte: ["Brandklasse"], text: "A bis F", tabelle: { kopf: ["Klasse"], zeilen: [["A"]] }, unbekannt: 1 };
+    const s0 = await stand();
+    const p = await u.post("/api/lernen/lexikon", { eintrag: e, notiz: "neu gefasst" }, admin);
+    assert.equal(p.status, 202);
+    assert.deepEqual([await eintraege(), await stand()], [[], s0]);
+    await u.post(`/api/lernen/meldungen/${p.body.id}/freigeben`, {}, admin);
+    assert.deepEqual([(await eintraege())[0].text, (await eintraege())[0].unbekannt], ["A bis F", undefined]);
+    assert.notEqual(await stand(), s0);
+
+    // Zwei Änderungen am selben Eintrag: die zweite ist nach der ersten überholt
+    const x = (await u.post("/api/lernen/lexikon", { eintrag: { ...e, text: "eins" } }, admin)).body;
+    const y = (await u.post("/api/lernen/lexikon", { eintrag: { ...e, text: "zwei" } }, admin)).body;
+    assert.equal((await u.post(`/api/lernen/meldungen/${x.id}/freigeben`, {}, admin)).status, 200);
+    assert.equal((await u.post(`/api/lernen/meldungen/${y.id}/freigeben`, {}, admin)).status, 409);
+    assert.equal((await u.post(`/api/lernen/meldungen/${y.id}/freigeben`, { trotzdem: true }, admin)).status, 200);
+    assert.equal((await eintraege())[0].text, "zwei");
+
+    await u.frei("/api/lernen/lexikon", { eintrag: { id: "ip", titel: "IP", aus: true } }, admin);
+    assert.deepEqual((await eintraege()).find((z) => z.id === "ip"), { id: "ip", titel: "IP", aus: true });
+    await u.frei("/api/lernen/lexikon", { eintrag: { id: "ip", loeschen: true } }, admin);
+    assert.equal((await eintraege()).length, 1);
+    for (const kaputt of [{ id: "x y", titel: "X", text: "x" }, { id: "x", text: "x" }, { id: "x", titel: "X" }, { id: "x", titel: "X", grafik: '<svg onload="x()"></svg>' }, { id: "x", loeschen: true }]) {
+      assert.equal((await u.post("/api/lernen/lexikon", { eintrag: kaputt }, admin)).status, 400, JSON.stringify(kaputt));
+    }
+    const v = (await u.req("/api/lernen/verlauf/lexikon/brandklassen", { token: admin })).body;
+    assert.deepEqual(v.map((z) => z.art), ["aendern", "aendern", "neu"]);
+    assert.deepEqual(v[0].felder.text, { alt: "eins", neu: "zwei" });
   } finally { await u.ende(); }
 });
 
@@ -151,10 +278,10 @@ test("Lernstand ist je Konto getrennt und übersteht Neustart; Meldungen gehen a
     assert.equal(f.settings.examDay, "2027-05-11");
     assert.deepEqual((await u.req("/api/lernen/fortschritt", { token: admin })).body.lists.state, {});
 
-    await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I" }] }, admin);
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: [{ id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I" }] }, admin);
     assert.equal((await u.post("/api/lernen/meldungen", { aufgabe: "b001", q: "U = ?", text: "Einheit fehlt", vorschlag: { q: "U = ? (in V)", a: "U = R · I", unbekannt: 1 } }, lea)).status, 201);
-    assert.deepEqual((await u.req("/api/lernen/meldungen", { token: lea })).body, []);
-    const m = (await u.req("/api/lernen/meldungen", { token: admin })).body;
+    assert.deepEqual((await u.req("/api/lernen/meldungen", { token: lea })).body.map((x) => [x.text, x.status, x.vorschlag]), [["Einheit fehlt", "offen", undefined]]);
+    const m = (await u.req("/api/lernen/meldungen", { token: admin })).body.filter((x) => !x.erledigt);
     assert.equal(m[0].von, "Lea");
     assert.deepEqual(m[0].vorschlag, { q: "U = ? (in V)", a: "U = R · I" });
     assert.equal(m[0].version, 1);
@@ -169,7 +296,7 @@ test("Sterne: je Person eine Bewertung, Durchschnitt an der Aufgabe, zurücknehm
     const admin = await u.anmelden("Momo", "geheim-123");
     await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
     const lea = await u.anmelden("Lea", "lernen-123");
-    await u.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I" }] }, admin);
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: [{ id: "b001", type: "card", lf: "lf8", topic: "Ohm", q: "U = ?", a: "R · I" }] }, admin);
     await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 5 }, admin);
     await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 2 }, lea);
     const r = await u.post("/api/lernen/aufgaben/b001/bewertung", { sterne: 4 }, lea);
@@ -196,7 +323,7 @@ test("Web-App: Admin lädt sie hoch, /lernen liefert sie ohne Anmeldung aus", as
   } finally { await u.ende(); }
 });
 
-test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins", async () => {
+test("Inhalte: Nachschlagewerk lesen alle, Moodle-Links nur Freigeschaltete, schreiben nur Admins", async () => {
   const u = await umgebung({}, { authToken: "lan-token" });
   try {
     const admin = await u.anmelden("Momo", "geheim-123");
@@ -208,9 +335,16 @@ test("Inhalte: Moodle-Links und Nachschlagewerk lesen alle, schreiben nur Admins
     const inhalt = { faecher: { licht: [{ titel: "Beleuchtungstechnik", url: "https://example.org/kurs" }] } };
     assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt }, lea, "PUT")).status, 403);
     assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt: [1] }, admin, "PUT")).status, 400);
-    assert.equal((await u.post("/api/lernen/inhalte/moodle", { inhalt }, admin, "PUT")).status, 200);
+    assert.equal((await u.frei("/api/lernen/inhalte/moodle", { inhalt }, admin, "PUT")).status, 202);
     await u.neustart();
     const t = await u.anmelden("Lea", "lernen-123");
+    // Ohne Freischaltung sieht Lea keine Moodle-Links, und selbst freischalten kann sie sich nicht
+    assert.equal((await u.req("/api/lernen/inhalte/moodle", { token: t })).body.inhalt, null);
+    assert.equal((await u.req("/api/lernen/stand", { token: t })).body.moodle, false);
+    const id = (await u.req("/api/lernen/ich", { token: t })).body.konto.id;
+    assert.equal((await u.post(`/api/lernen/konten/${id}`, { moodle: true }, t, "PUT")).status, 403);
+    assert.equal((await u.post(`/api/lernen/konten/${id}`, { moodle: true }, admin, "PUT")).body.moodle, true);
+    assert.equal((await u.req("/api/lernen/stand", { token: t })).body.moodle, true);
     const r = await u.req("/api/lernen/inhalte/moodle", { token: t });
     assert.deepEqual(r.body.inhalt, inhalt);
     assert.equal(r.body.von, "Momo");
@@ -224,14 +358,15 @@ test("Beschriften und Lösungsgrafik: Felder werden geprüft, Lösungsgrafik zä
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
     const b = { id: "x.momo.sw", type: "beschriften", lf: "lf5", topic: "Scheinwerfer", q: "Beschrifte", a: "1: Linse · 2: Lampe", bild: svg, felder: [{ x: 10, y: 20, a: "Linse" }, { x: 50, y: 50, a: "Lampe" }], options: ["Reflektor"] };
     const kaputt = { ...b, id: "x.momo.kaputt", felder: [{ x: 120, y: 0, a: "Linse" }, { x: 1, y: 1, a: "Lampe" }] };
-    const imp = await u.post("/api/lernen/aufgaben/import", { aufgaben: [b, kaputt] }, admin);
+    const imp = await u.frei("/api/lernen/aufgaben/import", { aufgaben: [b, kaputt] }, admin);
     assert.equal(imp.body.neu, 1);
     assert.deepEqual(imp.body.fehlerhaft, ["x.momo.kaputt"]);
     const t = (await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.find((x) => x.id === "x.momo.sw");
     assert.deepEqual(t.options, ["Linse", "Lampe", "Reflektor"]);
-    const g = await u.post("/api/lernen/aufgaben/x.momo.sw", { aufgabe: { bildLoesung: svg.replace("10", "20") } }, admin, "PUT");
-    assert.equal(g.body.version, 1);
-    assert.match(g.body.bildLoesung, /20/);
+    await u.frei("/api/lernen/aufgaben/x.momo.sw", { aufgabe: { bildLoesung: svg.replace("10", "20") } }, admin, "PUT");
+    const g = await u.aufgabe("x.momo.sw", admin);
+    assert.equal(g.version, 1);
+    assert.match(g.bildLoesung, /20/);
   } finally { await u.ende(); }
 });
 
@@ -239,7 +374,7 @@ test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten
   const u = await umgebung();
   try {
     const admin = await u.anmelden("Momo", "geheim-123");
-    await u.post("/api/lernen/aufgaben/import", { aufgaben: [
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: [
       { id: "k1", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "M = ?", a: "F · a", niveau: 3, varianten: [{ q: "Wie rechnet man das Moment?" }], rechenweg: "hebel", lexikon: ["drehmoment", "drehmoment", 7] },
       { id: "k2", type: "card", lf: "lf7", topic: "Kräfte und Hebel", q: "Einheit?", a: "Nm", rechenweg: "<b>", lexikon: "x" },
     ] }, admin);
@@ -264,7 +399,7 @@ test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten
     const roh = fs.readFileSync(path.join(u.dataDir, "lernen", "kalibrierung.json"), "utf8");
     assert.ok(!roh.includes("Momo") && !/"k[0-9a-f]{12}"/.test(roh));
     // Inhaltliche Korrektur: Messung beginnt neu
-    await u.post("/api/lernen/aufgaben/k2", { aufgabe: { a: "Newtonmeter (Nm)" } }, admin, "PUT");
+    await u.frei("/api/lernen/aufgaben/k2", { aufgabe: { a: "Newtonmeter (Nm)" } }, admin, "PUT");
     const b = (await u.req("/api/lernen/aufgaben", { token: admin })).body.aufgaben.find((x) => x.id === "k2");
     assert.equal(b.schwierigkeit, undefined);
   } finally { await u.ende(); }
@@ -298,12 +433,15 @@ test("Sicherung: Admin führt alles auf einem anderen Server zusammen, Konten we
     await a.post("/api/lernen/konten", { name: "Tom", passwort: "tomtom-123" }, admin);
     const lea = await a.anmelden("Lea", "lernen-123");
     const tom = await a.anmelden("Tom", "tomtom-123");
-    await a.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "u1", type: "card", q: "Frage?", a: "Antwort" }] }, lea);
+    await a.frei("/api/lernen/aufgaben/import", { aufgaben: [{ id: "u1", type: "card", q: "Frage?", a: "Antwort" }] }, admin);
     await a.post("/api/lernen/aufgaben/u1/bewertung", { sterne: 4 }, lea);
     await a.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "state", id: "u1", wert: { box: 3, last: "2026-12-20T10:00:00Z" } }, { liste: "days", id: "2026-12-20", wert: { n: 5, ok: 4 } }] }, lea);
     await a.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "cards", id: "c1", wert: { q: "Toms Karte" } }] }, tom);
     await a.post("/api/lernen/meldungen", { aufgabe: "u1", text: "Tippfehler" }, lea);
-    await a.post("/api/lernen/inhalte/moodle", { inhalt: { kurse: [1] } }, admin, "PUT");
+    await a.frei("/api/lernen/inhalte/moodle", { inhalt: { kurse: [1] } }, admin, "PUT");
+    // Ein offenes Paket und eine offene Lexikon-Änderung ziehen mit um
+    const paket = (await a.post("/api/lernen/aufgaben/import", { aufgaben: [{ id: "u2", type: "card", q: "Zwei?", a: "2" }] }, admin)).body.meldung;
+    await a.post("/api/lernen/lexikon", { eintrag: { id: "lex", titel: "Lex", text: "Text" } }, admin);
 
     // Nur Admins
     assert.equal((await a.req("/api/lernen/sicherung", { token: lea })).status, 403);
@@ -358,13 +496,19 @@ test("Sicherung: Admin führt alles auf einem anderen Server zusammen, Konten we
     const maxTok = await b.anmelden("Max", "maxmax-123");
     assert.equal((await b.req("/api/lernen/fortschritt", { token: maxTok })).body.lists.cards.c1.q, "Toms Karte");
 
-    // Aufgabe gehört jetzt der zugeordneten lea: sie darf sie ändern, Sterne sind ihre
+    // Sterne gehören jetzt der zugeordneten lea, Aufgaben ändern nur Admins
     const auf = (await b.req("/api/lernen/aufgaben", { token: leaBTok })).body;
     assert.equal(auf.aufgaben[0].sterne, 4);
     assert.deepEqual(auf.meineSterne, { u1: 4 });
-    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "Neue Antwort" } }, leaBTok, "PUT")).status, 200);
-    assert.equal((await b.req("/api/lernen/meldungen", { token: neu })).body.length, 1);
-    assert.deepEqual((await b.req("/api/lernen/inhalte/moodle", { token: maxTok })).body.inhalt, { kurse: [1] });
+    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "Neue Antwort" } }, leaBTok, "PUT")).status, 403);
+    assert.equal((await b.frei("/api/lernen/aufgaben/u1", { aufgabe: { a: "Neue Antwort" } }, neu, "PUT")).status, 202);
+    assert.deepEqual((await b.req("/api/lernen/meldungen", { token: neu })).body.filter((m) => !m.erledigt).map((m) => m.art), ["meldung", "import", "lexikon"]);
+    assert.equal((await b.req("/api/lernen/meldungen", { token: leaBTok })).body.length, 1);
+    assert.equal((await b.post(`/api/lernen/meldungen/${paket}/freigeben`, {}, neu)).body.neu, 1);
+    assert.deepEqual((await b.req("/api/lernen/verlauf/aufgabe/u1", { token: neu })).body.map((v) => v.art), ["aendern", "neu"]);
+    const meldungenB = (await b.req("/api/lernen/meldungen", { token: neu })).body.length;
+    const verlaufB = (await b.req("/api/lernen/verlauf", { token: neu })).body.length;
+    assert.deepEqual((await b.req("/api/lernen/inhalte/moodle", { token: neu })).body.inhalt, { kurse: [1] });
 
     // Nochmal einspielen verdoppelt nichts; die hier korrigierte Aufgabe (höhere Version) bleibt
     const r2 = (await b.post("/api/lernen/sicherung", { sicherung: s, zuordnung: { [q.Tom.id]: max.id, [q.Momo.id]: "aus" } }, neu)).body;
@@ -372,7 +516,8 @@ test("Sicherung: Admin führt alles auf einem anderen Server zusammen, Konten we
     assert.deepEqual(r2.aufgaben, { neu: 0, aktualisiert: 0, vorhanden: 1 });
     assert.equal(r2.meldungen, 0);
     assert.equal((await b.req("/api/lernen/konten", { token: neu })).body.length, 4);
-    assert.equal((await b.req("/api/lernen/meldungen", { token: neu })).body.length, 1);
+    assert.equal((await b.req("/api/lernen/meldungen", { token: neu })).body.length, meldungenB);
+    assert.equal((await b.req("/api/lernen/verlauf", { token: neu })).body.length, verlaufB);
 
     // Übersteht einen Neustart
     await b.neustart();
@@ -407,7 +552,7 @@ test("Teil-Sicherung ohne Passwörter (alter Server): neue Konten brauchen ein S
     const a = (await b.req("/api/lernen/aufgaben", { token: lea })).body.aufgaben[0];
     assert.equal(a.version, 2);
     assert.equal(a.sterne, undefined); // Durchschnitt vom alten Server ist keine Bewertung
-    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "B" } }, lea, "PUT")).status, 200);
+    assert.equal((await b.post("/api/lernen/aufgaben/u1", { aufgabe: { a: "B" } }, lea, "PUT")).status, 403);
   } finally { await b.ende(); }
 });
 
