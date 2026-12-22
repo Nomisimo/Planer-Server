@@ -370,6 +370,21 @@ test("Beschriften und Lösungsgrafik: Felder werden geprüft, Lösungsgrafik zä
   } finally { await u.ende(); }
 });
 
+test("Bilder als Antworten: Kennungen und sauberes SVG bleiben, Skripte nicht, der Lernstand bleibt", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const a = { id: "x.momo.sk", type: "mc", lf: "lf2", topic: "Schutzmaßnahmen", q: "Welches Symbol?", a: "Quadrate", options: ["Quadrate", "Kreis", "Raute"], varianten: [{ q: "Anders?", optionBilder: { Quadrate: "sk2" } }] };
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: [a] }, admin);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+    await u.frei("/api/lernen/aufgaben/x.momo.sk", { aufgabe: { optionBilder: { Quadrate: "sk2", Kreis: svg, Raute: "<svg><script>x</script></svg>", Fremd: "sk1" } } }, admin, "PUT");
+    const t = await u.aufgabe("x.momo.sk", admin);
+    assert.deepEqual(t.optionBilder, { Quadrate: "sk2", Kreis: svg });
+    assert.equal(t.version, 1);
+    assert.deepEqual(t.varianten, a.varianten);
+  } finally { await u.ende(); }
+});
+
 test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten, Korrektur setzt zurück", async () => {
   const u = await umgebung();
   try {

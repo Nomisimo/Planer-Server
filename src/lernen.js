@@ -89,7 +89,7 @@ const darfMoodle = (k) => k.rolle === "admin" || !!k.moodle;
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, moodle: darfMoodle(k), erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "optionBilder", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
@@ -116,6 +116,13 @@ const saubereAufgabe = (a) => {
   if (!out.q || !out.a) throw fehler(400, "Frage und Lösung sind Pflicht");
   if (out.type === "mc" && (!Array.isArray(out.options) || out.options.length < 2)) throw fehler(400, "Multiple Choice braucht mindestens zwei Antworten");
   if (out.type === "mc") out.options[0] = String(out.a);
+  // Bilder als Antworten (App 0.12.0): { Antworttext: Kennung eines Zeichens oder SVG }, sonst bleibt der Text
+  if (out.optionBilder !== undefined) {
+    const b = out.type === "mc" ? obj(out.optionBilder) : {};
+    const ok = (x) => typeof x === "string" && (/^[a-z0-9-]{1,40}$/.test(x) || (/^<svg[\s>]/i.test(x) && !/<script|<foreignobject|\son\w+\s*=|javascript:/i.test(x)));
+    out.optionBilder = Object.fromEntries((out.options || []).filter((o) => ok(b[o])).map((o) => [o, b[o]]));
+    if (!Object.keys(out.optionBilder).length) delete out.optionBilder;
+  }
   if (JSON.stringify(out).length > MAX_AUFGABE) throw fehler(413, "Aufgabe zu groß");
   return out;
 };
@@ -333,7 +340,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   };
   const gleich = (a, b, felder = FELDER) => felder.every((f) => wertGleich(a[f], b[f]));
   // Nur Grafik, Quelle oder Verweise geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
-  const OHNE_INHALT = ["bild", "bildLoesung", "diagram", "dd", "quelle", "lexikon", "rechenweg", "niveau"];
+  const OHNE_INHALT = ["bild", "bildLoesung", "diagram", "dd", "optionBilder", "quelle", "lexikon", "rechenweg", "niveau"];
   const nurNebenbei = (a, b) => gleich(a, b, FELDER.filter((f) => !OHNE_INHALT.includes(f)));
   const logKorrektur = (a, notiz, k) => {
     bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
