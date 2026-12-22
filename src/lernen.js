@@ -89,7 +89,7 @@ const darfMoodle = (k) => k.rolle === "admin" || !!k.moodle;
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, moodle: darfMoodle(k), erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "optionBilder", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "optionBilder", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg", "zusatz"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
@@ -113,6 +113,7 @@ const saubereAufgabe = (a) => {
     if (!out.lexikon.length) delete out.lexikon;
   }
   if (out.rechenweg !== undefined && !(typeof out.rechenweg === "string" && /^[a-z0-9-]{1,40}$/.test(out.rechenweg))) delete out.rechenweg;
+  if (out.zusatz !== true) delete out.zusatz; // freiwillig, nicht im Lernplan (App 0.12.0)
   if (!out.q || !out.a) throw fehler(400, "Frage und Lösung sind Pflicht");
   if (out.type === "mc" && (!Array.isArray(out.options) || out.options.length < 2)) throw fehler(400, "Multiple Choice braucht mindestens zwei Antworten");
   if (out.type === "mc") out.options[0] = String(out.a);
@@ -340,7 +341,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   };
   const gleich = (a, b, felder = FELDER) => felder.every((f) => wertGleich(a[f], b[f]));
   // Nur Grafik, Quelle oder Verweise geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
-  const OHNE_INHALT = ["bild", "bildLoesung", "diagram", "dd", "optionBilder", "quelle", "lexikon", "rechenweg", "niveau"];
+  const OHNE_INHALT = ["bild", "bildLoesung", "diagram", "dd", "optionBilder", "quelle", "lexikon", "rechenweg", "niveau", "zusatz"];
   const nurNebenbei = (a, b) => gleich(a, b, FELDER.filter((f) => !OHNE_INHALT.includes(f)));
   const logKorrektur = (a, notiz, k) => {
     bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
