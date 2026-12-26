@@ -342,7 +342,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   const gleich = (a, b, felder = FELDER) => felder.every((f) => wertGleich(a[f], b[f]));
   // Nur Grafik, Quelle oder Verweise geändert? Das ist keine inhaltliche Korrektur: neue Fassung für alle, Lernstand bleibt.
   const OHNE_INHALT = ["bild", "bildLoesung", "diagram", "dd", "optionBilder", "quelle", "lexikon", "rechenweg", "niveau", "zusatz"];
-  const nurNebenbei = (a, b) => gleich(a, b, FELDER.filter((f) => !OHNE_INHALT.includes(f)));
+  // Wird aus einer Karte eine offene Frage (gleiche Frage und Antwort, man tippt die Antwort jetzt ein), bleibt der Lernstand auch.
+  const karteWirdOffen = (a, b) => a.type === "card" && b.type === "open";
+  const nurNebenbei = (a, b) => gleich(a, b, FELDER.filter((f) => !OHNE_INHALT.includes(f) && !(f === "type" && karteWirdOffen(a, b))));
   const logKorrektur = (a, notiz, k) => {
     bank.korrekturen.push({ id: a.id, version: a.version, zeit: new Date().toISOString(), notiz: String(notiz || "").slice(0, 300), von: k.name, q: String(a.q).slice(0, 200) });
     if (bank.korrekturen.length > MAX_KORREKTUREN) bank.korrekturen = bank.korrekturen.slice(-MAX_KORREKTUREN);
