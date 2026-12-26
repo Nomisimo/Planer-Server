@@ -386,6 +386,21 @@ test("Bilder als Antworten: Kennungen und sauberes SVG bleiben, Skripte nicht, d
   } finally { await u.ende(); }
 });
 
+test("Karte wird offene Frage: Lernstand bleibt, andere Typwechsel setzen zurück", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const k = { id: "x.momo.k1", type: "card", lf: "lf9", topic: "Produktionsablauf", q: "Phasen?", a: "Planung, Aufbau, Show, Abbau" };
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: [k] }, admin);
+    const r = await u.frei("/api/lernen/aufgaben/import", { aufgaben: [{ ...k, type: "open" }] }, admin);
+    assert.equal(r.body.grafik, 1);
+    assert.deepEqual([(await u.aufgabe("x.momo.k1", admin)).type, (await u.aufgabe("x.momo.k1", admin)).version], ["open", 1]);
+    // Zurück zur Karte oder mit neuer Antwort ist es eine inhaltliche Änderung
+    await u.frei("/api/lernen/aufgaben/import", { aufgaben: [{ ...k, type: "card" }] }, admin);
+    assert.equal((await u.aufgabe("x.momo.k1", admin)).version, 2);
+  } finally { await u.ende(); }
+});
+
 test("Kalibrierung: anonym je Aufgabe, Schwierigkeit und Zielzeit ab 5 Antworten, Korrektur setzt zurück", async () => {
   const u = await umgebung();
   try {
