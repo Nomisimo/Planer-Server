@@ -13,6 +13,8 @@
 //   kalibrierung.json      { aufgabe: { d, n, zeiten: [...] } }  anonym, ohne Konto (Schwierigkeit je Aufgabe)
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
 //   moodle-konten.json     Zugänge zu Moodle je Konto, siehe moodle.js (nicht in Sicherungen)
+//   mitteilungen.json      Geräte für Mitteilungen und was gesendet wurde, siehe mitteilungen/index.js (nicht in Sicherungen)
+//   push-schluessel.json   Schlüssel für Web Push (nicht in Sicherungen)
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen)
 //   vor-import/<zeit>/     Stand vor dem Einspielen einer Sicherung (Umzug von einem anderen Server)
@@ -32,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { erstelleMoodle } from "./moodle.js";
 import { erstellePool, wertGleich } from "./lernen-pool.js";
 import { erstelleZitadel } from "./zitadel.js";
+import { erstelleMitteilungen } from "./mitteilungen/index.js";
 
 
 const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
@@ -186,7 +189,7 @@ function einstellungenMischen(ziel, quelle) {
   return out;
 }
 
-export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen }) => {
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {} }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
   fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
@@ -404,6 +407,16 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     atomar(fortschrittDatei(id), JSON.stringify(f));
     return f.rev;
   };
+
+  // ---- Mitteilungen (Push) ----
+  const mitteilungen = erstelleMitteilungen({
+    dir,
+    lernstand: (id) => fortschritt(id),
+    aufgaben: () => bank.aufgaben,
+    konto: (id) => konten.find((x) => x.id === id) || null,
+    ...pushCfg,
+  });
+  mitteilungen.start();
 
   // ---- Sicherung: alles vom Prüfungsplaner, um auf einen anderen Server umzuziehen ----
   // Enthält Konten mit Passwort-Hashes (alle melden sich danach mit ihrem alten Passwort an),
@@ -665,6 +678,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     if (!k) return json(res, 401, { error: "Bitte anmelden" }), true;
 
     if (r[0] === "abmelden" && m === "POST") {
+      // Das Gerät dieser Sitzung meldet sich bei den Mitteilungen ab (die App schickt seine Nummer mit)
+      const g = ((await lesen(req)) || {}).geraet;
+      if (typeof g === "string") { try { mitteilungen.geraetEntfernen(k.id, g); } catch { /* schon weg */ } }
       delete tokens[sha((req.headers.authorization || "").replace(/^Bearer /, ""))];
       sichereTokens();
       return json(res, 200, { ok: true }), true;
@@ -694,6 +710,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       if (r.length === 2 && m === "DELETE") return json(res, 202, pool.aufgabeSichtbar(id, false, k, (await lesen(req)) || {})), true;
       if (r.length === 3 && r[2] === "wiederherstellen" && m === "POST") return json(res, 202, pool.aufgabeSichtbar(id, true, k, (await lesen(req)) || {})), true;
     }
+
+    if (r[0] === "mitteilungen" && (await mitteilungen.behandle(req, res, r.slice(1), k, { json, lesen }))) return true;
 
     if (r[0] === "kalibrierung" && r.length === 1 && m === "POST") return json(res, 200, kalibrieren(((await lesen(req)) || {}).antworten)), true;
 
@@ -750,6 +768,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
           z.hash = hashe(b.passwort, z.salt);
           for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id && z.id !== k.id) delete tokens[h];
           sichereTokens();
+          // Neues Passwort vom Admin: die Geräte dieses Kontos bekommen keine Mitteilungen mehr
+          if (z.id !== k.id) mitteilungen.kontoEntfernen(z.id);
         }
         sichereKonten();
         return json(res, 200, oeffentlich(z)), true;
@@ -763,6 +783,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
         sichereBewertungen();
         fs.rmSync(fortschrittDatei(z.id), { force: true });
         moodle.trennen(z.id);
+        mitteilungen.kontoEntfernen(z.id);
         sichereKonten(); sichereTokens();
         return json(res, 200, { ok: true }), true;
       }
@@ -809,7 +830,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   };
 
   // Für /health: ist die Web-App (app.html) schon hochgeladen?
-  const status = () => ({ pfad: "/lernen", app: fs.existsSync(datei("app.html")) });
+  const status = () => ({ pfad: "/lernen", app: fs.existsSync(datei("app.html")), mitteilungen: mitteilungen.an });
+  const stop = () => mitteilungen.stop();
 
-  return { behandle, kontoAnlegen, status };
+  return { behandle, kontoAnlegen, status, stop, mitteilungen };
 };

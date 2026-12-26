@@ -120,7 +120,7 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
     server.listen(port, host, () => resolve({
       server, hub,
       port: server.address().port,
-      stop: () => new Promise((r) => { clearInterval(hb); hub.alleSichern(); for (const c of wss.clients) c.terminate(); wss.close(); server.close(() => r()); }),
+      stop: () => new Promise((r) => { clearInterval(hb); lernen.stop(); hub.alleSichern(); for (const c of wss.clients) c.terminate(); wss.close(); server.close(() => r()); }),
     }));
   });
 };
@@ -152,9 +152,9 @@ if (process.argv[1] && /server\.(js|mjs|cjs)$/.test(process.argv[1]) && !process
   const leer = parseFloat(process.env.LEER_BEENDBAR_STUNDEN);
   const fehler = pruefeDatenordner(dataDir);
   if (fehler) { console.error(fehler); process.exit(1); }
-  const lernen = { adminName: process.env.LERN_ADMIN_NAME || "", adminPasswort: process.env.LERN_ADMIN_PASSWORT || "", moodleUrl: process.env.MOODLE_URL || "", zitadel: zitadelAusUmgebung() };
+  const lernen = { adminName: process.env.LERN_ADMIN_NAME || "", adminPasswort: process.env.LERN_ADMIN_PASSWORT || "", moodleUrl: process.env.MOODLE_URL || "", zitadel: zitadelAusUmgebung(), mitteilungen: { push: { oeffentlicheUrl: process.env.OEFFENTLICHE_URL || "", kontakt: process.env.PUSH_KONTAKT || "" } } };
   starteServer({ port, dataDir, authToken: process.env.AUTH_TOKEN || "", lernen, ...(leer >= 0 ? { leerBeendbarMs: leer * 3600_000 } : {}) }).then(({ stop }) => {
-    console.log(`Planer-Server ${VERSION} läuft auf Port ${port}, Daten in ${dataDir}${process.env.AUTH_TOKEN ? ", Token aktiv" : ""}${lernen.zitadel ? ", Prüfungsplaner-Anmeldung über Zitadel" : ""}`);
+    console.log(`Planer-Server ${VERSION} läuft auf Port ${port}, Daten in ${dataDir}${process.env.AUTH_TOKEN ? ", Token aktiv" : ""}${lernen.zitadel ? ", Prüfungsplaner-Anmeldung über Zitadel" : ""}${lernen.mitteilungen.push.oeffentlicheUrl || lernen.mitteilungen.push.kontakt ? "" : ", Mitteilungen aus (OEFFENTLICHE_URL oder PUSH_KONTAKT fehlt)"}`);
     const ende = () => stop().then(() => process.exit(0));
     process.on("SIGTERM", ende);
     process.on("SIGINT", ende);

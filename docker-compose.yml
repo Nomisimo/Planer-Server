@@ -17,4 +17,6 @@ services:
       # - ZITADEL_ISSUER=https://auth.example.org
       # - ZITADEL_CLIENT_ID=
       # - OEFFENTLICHE_URL=https://planer.example.org
+      # Prüfungsplaner: Mitteilungen (Push) brauchen OEFFENTLICHE_URL (https) oder einen Kontakt
+      # - PUSH_KONTAKT=mailto:admin@example.org
     restart: unless-stopped

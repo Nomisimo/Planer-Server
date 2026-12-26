@@ -10,7 +10,7 @@ const kandidaten = [process.env.NETZWERKPLANER_DIR, path.join(ROOT, "netzwerkpla
 const np = kandidaten.find((d) => fs.existsSync(path.join(d, "src", "shared", "intents.js")));
 if (!np) { console.error(`Netzwerkplaner-Code nicht gefunden (gesucht: ${kandidaten.join(", ")}). NETZWERKPLANER_DIR setzen.`); process.exit(1); }
 
-const gemeinsam = { bundle: true, platform: "node", format: "esm", target: "node20", external: ["ws"], alias: { "@netzwerkplaner": path.join(np, "src", "shared") }, logLevel: "warning" };
+const gemeinsam = { bundle: true, platform: "node", format: "esm", target: "node20", external: ["ws", "web-push"], alias: { "@netzwerkplaner": path.join(np, "src", "shared") }, logLevel: "warning" };
 await esbuild.build({ ...gemeinsam, entryPoints: [path.join(ROOT, "src", "server.js")], outfile: path.join(ROOT, "dist", "server.js") });
 // Dateien der Web-App (Service Worker, Symbole) liegen neben dem gebündelten Server
 const kopiereDateien = (ziel) => fs.cpSync(path.join(ROOT, "src", "lernen-dateien"), path.join(ziel, "lernen-dateien"), { recursive: true });

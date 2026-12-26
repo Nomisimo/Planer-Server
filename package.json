@@ -1,6 +1,6 @@
 {
   "name": "planer-server",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "private": true,
   "description": "Gemeinsamer Echtzeit-Server für Netzwerkplaner und Stromplaner: eigene Sitzungen je App, Operationen mit Versionsnummer",
   "type": "module",
@@ -13,6 +13,7 @@
     "test": "node scripts/build.js --test && node --test dist-test/*.test.mjs"
   },
   "dependencies": {
+    "web-push": "^3.6.7",
     "ws": "^8.18.0"
   },
   "devDependencies": {

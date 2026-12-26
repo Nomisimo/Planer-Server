@@ -37,3 +37,39 @@ self.addEventListener("fetch", (e) => {
       .catch(() => caches.match(pfad).then((hit) => hit || Response.error())),
   );
 });
+
+// Mitteilungen (Web Push): immer eine Mitteilung zeigen, sonst sperrt der Browser den Empfang.
+// Die Nutzlast folgt Declarative Web Push { web_push: 8030, notification: { title, body, navigate, tag }, id, ziel }.
+const ZIEL = /^[a-z]+(\/[a-z-]+)?$/;
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = {}; }
+  const n = (d && d.notification) || {};
+  const ziel = typeof d.ziel === "string" && ZIEL.test(d.ziel) ? d.ziel : "heute";
+  const titel = typeof n.title === "string" && n.title ? n.title.slice(0, 80) : "Prüfungsplaner";
+  const text = typeof n.body === "string" && n.body ? n.body.slice(0, 200) : "Es gibt etwas Neues für dich.";
+  e.waitUntil(self.registration.showNotification(titel, {
+    body: text,
+    tag: typeof n.tag === "string" ? n.tag.slice(0, 40) : "pruefungsplaner",
+    icon: "/lernen/icon-192.png",
+    badge: "/lernen/icon-192.png",
+    lang: "de",
+    data: { ziel },
+  }));
+});
+
+// Antippen: offenes Fenster der App nach vorn holen und dorthin schicken, sonst die App an der Stelle öffnen.
+// Nur eigene Seiten unter /lernen, nie eine Adresse aus der Nutzlast.
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const z = e.notification.data && e.notification.data.ziel;
+  const ziel = typeof z === "string" && ZIEL.test(z) ? z : "heute";
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((liste) => {
+    const offen = liste.find((c) => { try { const u = new URL(c.url); return u.origin === location.origin && u.pathname.replace(/\/$/, "") === APP; } catch { return false; } });
+    if (offen) {
+      offen.postMessage({ art: "mitteilung", ziel });
+      return offen.focus();
+    }
+    return self.clients.openWindow(`${APP}#${ziel}`);
+  }));
+});
