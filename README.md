@@ -11,6 +11,12 @@ git submodule update --init      # Netzwerkplaner-Code für Absichten und Prüfu
 docker compose up -d --build
 ```
 
+**Neue Server-Version einspielen** (im Ordner mit dem Repo, `./data` bleibt):
+
+```bash
+git pull && git submodule update --init && docker compose up -d --build
+```
+
 Der Server lauscht auf Port **3001** (wie der bisherige Stromplaner-Sync-Server), Daten liegen in `./data`.
 
 **Rechte auf `./data`:** Der Container startet kurz als root, setzt den Besitzer von `/data` auf den Benutzer `node` (UID 1000) und startet den Server dann ohne Root-Rechte. Legt Docker `./data` beim ersten Start selbst an (dann gehört der Ordner root), klappt das also ohne Handarbeit. Wo der Container den Besitzer nicht ändern darf (z. B. NFS mit `root_squash`) oder wer den Container mit eigenem `user:` startet, legt den Ordner vorher selbst an:
@@ -58,7 +64,7 @@ Der Server hält für den [Prüfungsplaner](https://github.com/Nomisimo/Klausurp
 - **Sterne**: Jede Person kann eine Aufgabe freiwillig mit 1 bis 5 Sternen bewerten. Die Aufgabenliste enthält Durchschnitt und Anzahl; die App nimmt gut bewertete neue Aufgaben zuerst dran.
 - **Lernstand** je Konto in `DATA_DIR/lernen/fortschritt/<konto>.json` (Fälligkeiten, eigene Karten, Lektionen, Material, Tage, Einstellungen).
 - **Moodle-Konto** (`src/moodle.js`): Freigeschaltete Konten verbinden einmal ihr eigenes Moodle-Konto und öffnen Dateien daraus in der App. Der Server nutzt dafür den App-Zugang von Moodle (`login/token.php`, muss dort eingeschaltet sein), reicht das Passwort nur durch und speichert den Zugangsschlüssel in `moodle-konten.json`, unverschlüsselt und nur für den Server lesbar. Er steht nicht in Sicherungen. Beim Umzug verbindet jede Person ihr Konto neu.
-- **Web-App** unter `GET /lernen`. Ein Admin lädt die aktuelle Version in der App unter „Verwaltung“ hoch, oder die gebaute `pruefungsplaner.html` als `DATA_DIR/lernen/app.html` ablegen.
+- **Web-App** unter `GET /lernen`. Ein Admin holt neue Versionen in der App unter Profil → Server-Einstellungen → Web-App auf dem Server mit einem Knopf aus dem [neuesten Release](https://github.com/Nomisimo/Klausurplaner-/releases/latest) (`src/app-update.js`). Der Server braucht dafür Zugang zu `api.github.com`, `github.com` und `release-assets.githubusercontent.com`. Er prüft Prüfsumme und Version und ersetzt die alte Fassung erst danach. Ohne Internet: Datei dort hochladen oder die gebaute `pruefungsplaner.html` als `DATA_DIR/lernen/app.html` ablegen.
 
 ### Anmeldung über Zitadel (optional)
 
@@ -104,6 +110,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten |
 | `GET /api/lernen/inhalte/:name`, `PUT …` | `nachschlagewerk` lesen alle Angemeldeten, `moodle` (Kurs-Links) nur Admins und freigeschaltete Konten (`PUT /api/lernen/konten/:id` mit `{ moodle: true }`), `PUT { inhalt }` nur Admins, landet im Pool. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Admin: Web-App hochladen `{ html }` |
+| `GET /api/lernen/app/update` | Admin: `{ app, server }`, je `{ installiert, neueste, url, neu }`. GitHub wird höchstens alle 15 Minuten gefragt, mit `?frisch=1` alle 30 Sekunden |
+| `POST /api/lernen/app/update` | Admin: neueste Web-App aus dem GitHub-Release einspielen → `{ geaendert, version, vorher }` |
 | `GET /api/lernen/sicherung` | Admin: alles vom Prüfungsplaner als eine Datei (Konten mit Passwort-Hashes, Aufgaben, Lernstände, Sterne, Meldungen, Kalibrierung, Moodle-Links, Lexikon). Ohne Anmelde-Tokens und ohne Web-App |
 | `POST /api/lernen/sicherung/pruefen` | Admin: Vorab-Check `{ sicherung, zuordnung?, inhalte? }` → Konten der Sicherung mit Vorschlag (gleicher Name → dieses Konto, sonst `"neu"`), Konten hier und was passieren würde. Schreibt nichts |
 | `POST /api/lernen/sicherung` | Admin: Sicherung **zusammenführen** `{ sicherung, zuordnung: { <konto-id der Sicherung>: "<konto-id hier>" \| "neu" \| { passwort } \| "aus" }, inhalte }`. Konten, Passwörter und Anmeldungen hier bleiben; neue Konten behalten ihr Passwort oder bekommen mit `{ passwort }` ein Start-Passwort. Eine Teil-Sicherung von einem älteren Server (Konten ohne Hash) braucht für jedes neue Konto ein Start-Passwort. Aufgaben: neue kommen dazu, vorhandene nur bei höherer Version. Lernstand: je Aufgabe gilt die zuletzt geübte Fassung, Tageszähler das Maximum, eigene Karten kommen dazu. Moodle-Links und Lexikon nur, wenn hier noch keine sind oder `inhalte: true`. Der alte Stand bleibt in `DATA_DIR/lernen/vor-import/<zeit>/`. Bis 200 MB, ein Reverse-Proxy davor braucht ein passendes Limit (nginx `client_max_body_size`) |

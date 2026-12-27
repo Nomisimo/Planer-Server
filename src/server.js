@@ -36,7 +36,7 @@ const MAX_BODY = 20 * 1024 * 1024;
 export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", host, leerBeendbarMs, lernen: lernOpts = {} } = {}) => {
   const store = new Store(dataDir);
   const hub = new Hub({ store, authToken, ...(leerBeendbarMs !== undefined ? { leerBeendbarMs } : {}) });
-  const lernen = erstelleLernen({ dataDir, ...lernOpts });
+  const lernen = erstelleLernen({ dataDir, version: VERSION, ...lernOpts });
   const plansDir = path.join(dataDir, "stromplaner", "plans");
   fs.mkdirSync(plansDir, { recursive: true });
   const planFile = (id) => path.join(plansDir, `${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
