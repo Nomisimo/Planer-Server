@@ -37,7 +37,7 @@ Ohne TLS gedacht für das eigene LAN. Aus dem Internet erreichbar nur hinter ein
 
 | Weg | Zweck |
 |---|---|
-| `GET /health` | Lebenszeichen, Server-Version, Protokollversion, Apps mit Sitzungen (`apps`), weitere Dienste wie den Prüfungsplaner (`dienste`, mit `app`: Web-App hochgeladen ja/nein) |
+| `GET /health` | Lebenszeichen, Server-Version, Protokollversion, Apps mit Sitzungen (`apps`), weitere Dienste wie den Prüfungsplaner (`dienste`, mit `app`: Web-App hochgeladen ja/nein, `mitteilungen`: Push an ja/nein) |
 | `GET /api/sessions?app=netzwerkplaner` | Sitzungen einer App |
 | `POST /api/sessions` | `{ app, name, code?, appVersion, doc }` legt eine Sitzung an |
 | `GET /api/sessions/:id/doc` | aktueller Stand (Header `X-Session-Code`) |
@@ -107,6 +107,68 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `GET /api/lernen/sicherung` | Admin: alles vom Prüfungsplaner als eine Datei (Konten mit Passwort-Hashes, Aufgaben, Lernstände, Sterne, Meldungen, Kalibrierung, Moodle-Links, Lexikon). Ohne Anmelde-Tokens und ohne Web-App |
 | `POST /api/lernen/sicherung/pruefen` | Admin: Vorab-Check `{ sicherung, zuordnung?, inhalte? }` → Konten der Sicherung mit Vorschlag (gleicher Name → dieses Konto, sonst `"neu"`), Konten hier und was passieren würde. Schreibt nichts |
 | `POST /api/lernen/sicherung` | Admin: Sicherung **zusammenführen** `{ sicherung, zuordnung: { <konto-id der Sicherung>: "<konto-id hier>" \| "neu" \| { passwort } \| "aus" }, inhalte }`. Konten, Passwörter und Anmeldungen hier bleiben; neue Konten behalten ihr Passwort oder bekommen mit `{ passwort }` ein Start-Passwort. Eine Teil-Sicherung von einem älteren Server (Konten ohne Hash) braucht für jedes neue Konto ein Start-Passwort. Aufgaben: neue kommen dazu, vorhandene nur bei höherer Version. Lernstand: je Aufgabe gilt die zuletzt geübte Fassung, Tageszähler das Maximum, eigene Karten kommen dazu. Moodle-Links und Lexikon nur, wenn hier noch keine sind oder `inhalte: true`. Der alte Stand bleibt in `DATA_DIR/lernen/vor-import/<zeit>/`. Bis 200 MB, ein Reverse-Proxy davor braucht ein passendes Limit (nginx `client_max_body_size`) |
+
+### Mitteilungen (Push)
+
+Der Server schickt Erinnerungen an Handy und Browser, zum Beispiel „Zeit für deine Runde“ oder „Deine Serie wackelt“. Jede Person schaltet sie in der App unter Profil → Meine Einstellungen → Mitteilungen ein und wählt, welche sie will. Code: `src/mitteilungen/`. Geht über Web Push: iPhone und iPad ab iOS 16.4 nur mit der App vom Home-Bildschirm, Android und PC im Browser.
+
+| Variable | Zweck |
+|---|---|
+| `OEFFENTLICHE_URL` | Adresse des Servers von außen, nur `https://`. Die Push-Dienste sehen sie als Absender |
+| `PUSH_KONTAKT` | Absender, wenn `OEFFENTLICHE_URL` fehlt: `mailto:admin@example.org` oder eine `https://`-Adresse |
+
+Fehlt beides, bleiben die Mitteilungen aus, der Server läuft normal und die App zeigt den Grund. Beim ersten Start mit Absender legt der Server das Schlüsselpaar `DATA_DIR/lernen/push-schluessel.json` an (nur für den Server lesbar). Geht es verloren, melden sich die Geräte beim nächsten Start der App neu an.
+
+- Gesendet wird in der Zeitzone der Person, höchstens einmal am Tag je Mitteilung, höchstens 2 am Tag (wichtige zählen nicht mit), nie von 22 bis 7 Uhr und nach dem Prüfungstag nicht mehr.
+- Nur an Apple, Google, Mozilla und Microsoft (`*.push.apple.com`, `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.notify.windows.com`), höchstens 10 Geräte je Konto. Antwortet ein Dienst mit 404 oder 410, ist das Gerät weg. Bei 429, 5xx oder ohne Netz kommt nach 1, 5 und 15 Minuten ein neuer Versuch, solange die Mitteilung noch gilt.
+- Geräte und gesendete Mitteilungen stehen in `DATA_DIR/lernen/mitteilungen.json` (40 Tage), nicht in der Sicherung. Abmelden, Konto löschen und ein neues Passwort vom Admin entfernen die Geräte.
+- Was die Person ausgeschaltet hat und eigene Uhrzeiten stehen im Lernstand unter `settings.mitteilungen` (`{ aus: [ids], zeiten: { lernzeit: "18:30" } }`).
+
+| Weg | Zweck |
+|---|---|
+| `GET /api/lernen/mitteilungen` | `{ an, grund?, schluessel, inhalte, geraete }`: öffentlicher Schlüssel, Mitteilungen mit Schalter, eigene Geräte ohne Zieladresse |
+| `POST /api/lernen/mitteilungen/geraete` | `{ kanal: "webpush", ziel: <PushSubscription>, name, zeitzone, adresse }` → `{ id, … }`. Gleiche Zieladresse: dasselbe Gerät. Gehörte sie einem anderen Konto, gilt jetzt dieses |
+| `DELETE /api/lernen/mitteilungen/geraete/:id` | eigenes Gerät abmelden |
+| `POST /api/lernen/mitteilungen/test` | `{ geraet }` schickt eine Testmitteilung, höchstens 5 in 10 Minuten |
+| `POST /api/lernen/abmelden` | optional `{ geraet }`: meldet dieses Gerät gleich mit ab |
+
+#### Mitteilungen: neuen Inhalt ergänzen
+
+Ein neuer Inhalt ist ein Eintrag in `src/mitteilungen/inhalte.js`, mehr nicht. Beim Start prüft der Server alle Einträge (`src/mitteilungen/pruefen.js`) und startet nicht mit einem kaputten. Die App zeigt neue Einträge von selbst als Schalter.
+
+```js
+{
+  id: "wochenstart",                 // a-z, 0-9, Bindestrich, höchstens 32 Zeichen, nie wieder ändern
+  titel: "Wochenstart",              // Name des Schalters
+  info: "Montags früh",              // Zeile darunter
+  zeit: "08:00",                     // Ortszeit, nicht 22 bis 7 Uhr. Oder ereignis: true
+  zeitWaehlbar: true,                // optional: Person wählt die Uhrzeit
+  wenn: { wochentag: 1, tageBisPruefung: { ab: 1 } },
+  texte: [{ titel: "Neue Woche", text: "Noch {tageBisPruefung|Tag|Tage} bis zur Prüfung." }],
+  antje: [{ titel: "Moin {name}", text: "…" }],   // optional, im Antje-Modus
+  ziel: "lernfelder",                // Seite der App beim Antippen
+  gueltigMinuten: 120,               // optional, danach nicht mehr zustellen
+  wichtig: false,                    // optional: zählt nicht zum Tageslimit
+  nachPruefung: false,               // optional: auch nach dem Prüfungstag
+}
+```
+
+Bedingungen in `wenn`: fester Wert, Bereich `{ ab, bis }` oder Auswahl `{ in: [...] }`, alle müssen passen. Ist ein Wert unbekannt, gilt die Bedingung als nicht erfüllt.
+
+| Wert | Bedeutung |
+|---|---|
+| `zielGeschafft` | Tagesziel heute erreicht (50 XP oder Serie heute gezählt) |
+| `xpHeute`, `heuteGelernt` | XP und Antworten heute |
+| `serie` | Lerntage am Stück, wie die App sie zeigt |
+| `schutz` | Serienschutz im Vorrat (ohne Antje-Modus 0) |
+| `tageBisPruefung` | Tage bis zum Prüfungstag aus den Einstellungen |
+| `tageOhneLernen` | Tage seit dem letzten Lerntag |
+| `faellig` | fällige Wiederholungen (nur sichtbare Aufgaben) |
+| `minuten` | Lernzeit am Tag aus den Einstellungen (Vorgabe 20) |
+| `datum`, `wochentag` | heute in der Zeitzone der Person, Wochentag 1 = Montag bis 7 = Sonntag |
+| `name` | Name des Kontos (nur als Platzhalter sinnvoll) |
+
+Platzhalter in den Texten: `{serie}`, `{tageBisPruefung|Tag|Tage}` für Einzahl und Mehrzahl. Fehlt ein Wert, nimmt der Server den nächsten Text der Liste. Ziele sind die Seiten aus `ZIELE` in `pruefen.js`. Ein Ereignis löst der Server selbst aus: `mitteilungen.ausloesen("<id>", kontoId, { werte })`. Danach einen Test in `test/mitteilungen.test.js` ergänzen.
 
 ## Einbinden in eine App
 
