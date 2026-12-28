@@ -16,7 +16,7 @@
 //   mitteilungen.json      Geräte für Mitteilungen und was gesendet wurde, siehe mitteilungen/index.js (nicht in Sicherungen)
 //   push-schluessel.json   Schlüssel für Web Push (nicht in Sicherungen)
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
-//   app.html               die Web-App (GET /lernen)
+//   app.html               die Web-App (GET /lernen), hochgeladen oder aus dem GitHub-Release, siehe app-update.js
 //   vor-import/<zeit>/     Stand vor dem Einspielen einer Sicherung (Umzug von einem anderen Server)
 //
 // Anmeldung: POST /api/lernen/anmelden → Token, danach Authorization: Bearer <token>.
@@ -35,6 +35,7 @@ import { erstelleMoodle } from "./moodle.js";
 import { erstellePool, wertGleich } from "./lernen-pool.js";
 import { erstelleZitadel } from "./zitadel.js";
 import { erstelleMitteilungen } from "./mitteilungen/index.js";
+import { erstelleAppUpdate } from "./app-update.js";
 
 
 const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
@@ -189,7 +190,7 @@ function einstellungenMischen(ziel, quelle) {
   return out;
 }
 
-export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {} }) => {
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {}, version = "", holenUpdate }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
   fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
@@ -417,6 +418,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     ...pushCfg,
   });
   mitteilungen.start();
+
+  // ---- Web-App aus den GitHub-Releases aktualisieren ----
+  const appUpdate = erstelleAppUpdate({ datei: datei("app.html"), serverVersion: version, ...(holenUpdate ? { holen: holenUpdate } : {}) });
 
   // ---- Sicherung: alles vom Prüfungsplaner, um auf einen anderen Server umzuziehen ----
   // Enthält Konten mit Passwort-Hashes (alle melden sich danach mit ihrem alten Passwort an),
@@ -823,6 +827,17 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       if (typeof b.html !== "string" || !/^\s*<!doctype html/i.test(b.html)) throw fehler(400, "html fehlt");
       atomar(datei("app.html"), b.html);
       return json(res, 200, { ok: true, bytes: Buffer.byteLength(b.html) }), true;
+    }
+
+    // Installierte und neueste Version (?frisch=1 fragt GitHub gleich noch mal), Update aus dem Release einspielen
+    if (r[0] === "app" && r[1] === "update" && r.length === 2) {
+      admin(k);
+      if (m === "GET") return json(res, 200, await appUpdate.stand(url.searchParams.get("frisch") === "1")), true;
+      if (m === "POST") {
+        const e = await appUpdate.aktualisieren();
+        if (e.geaendert) console.log(`Lernen: Web-App auf ${e.version} aktualisiert durch ${k.name}`);
+        return json(res, 200, e), true;
+      }
     }
 
     json(res, 404, { error: "Not found" });
