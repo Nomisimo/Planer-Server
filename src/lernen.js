@@ -53,6 +53,7 @@ const MANIFEST = {
   start_url: "/lernen",
   scope: "/lernen",
   display: "standalone",
+  orientation: "portrait", // wirkt unter Android; iOS beachtet es nicht, dort zeigt die App einen Hinweis
   background_color: "#121212",
   theme_color: "#121212",
   lang: "de",
