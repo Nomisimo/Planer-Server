@@ -444,6 +444,7 @@ test("Web-App offline: Service Worker, Manifest und Antje-Symbole ohne Anmeldung
     const m = (await u.req("/lernen/manifest.webmanifest")).body;
     assert.equal(m.start_url, "/lernen");
     assert.equal(m.display, "standalone");
+    assert.equal(m.orientation, "portrait");
     assert.ok(m.icons.length >= 2);
     const sw = await u.req("/lernen/sw.js");
     assert.equal(sw.status, 200);
