@@ -128,7 +128,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     const ids = global ? konten().map((x) => x.id).filter((id) => einstellungen(id).global) : [k, ...freundeVon(k)];
     const { datum, wochentag } = heute();
     const liste = ids.map(profil).sort((x, y) => y.woche - x.woche || y.serie - x.serie || x.name.localeCompare(y.name, "de"))
-      .map((p) => ({ name: p.name, woche: p.woche, serie: p.serie, siege: p.siege, turniere: p.turniere, ich: p.id === k }));
+      .map((p) => ({ name: p.name, woche: p.woche, serie: p.serie, siege: p.siege, turniere: p.turniere, ich: p.id === k, ...(p.outfit ? { outfit: p.outfit } : {}) }));
     return { ab: plusTage(datum, 1 - wochentag), dabei: !global || einstellungen(k).global, liste };
   };
 
@@ -567,5 +567,5 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   timer?.unref?.();
   const stop = () => { if (timer) clearInterval(timer); };
 
-  return { behandle, offen, zusatz, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
+  return { behandle, sindFreunde, profil, offen, zusatz, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
 };
