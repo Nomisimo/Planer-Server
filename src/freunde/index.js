@@ -4,7 +4,7 @@
 //   freunde.json  { paare: [{ a, b, am }], anfragen: [{ von, an, am }], einstellungen: { konto: { global, suchbar, zeigen } }, bilanz: { konto: { spiele, siege, turniere } } }
 //   spiele.json   { spiele: { id: … }, turniere: { id: … }, tage: { "JJJJ-MM-TT": { fragen, ergebnisse, wort } } }
 //
-// Sichtbar für andere: Name, Outfit, Serie, Wochenpunkte, Tagesziel und Spielergebnisse, und das nur für Freunde.
+// Sichtbar für andere: Name, Profilbild, Outfit, XP, Lerntage (Tag und Anzahl), Serie, Wochenpunkte, Tagesziel und Spielergebnisse, und das nur für Freunde.
 // Im globalen Scoreboard steht nur, wer zugestimmt hat. Prüfungsreife, Fehler und Antworten gehen an niemanden.
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +13,7 @@ import { ortszeit, plusTage, tageZwischen, spielstand, serie, zielGeschafft } fr
 import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische } from "./aufgaben.js";
 import { ARTEN, RUNDEN, FRAGEN, SEK, VERSUCHE, werten, rangliste, siegerVon, dran, waehlt, rundeWerten, duellStand, duellSieger, ersteRunde, naechsteRunde } from "./regeln.js";
 import { erstelleLive } from "./live.js";
+import { avatarVon, lerntage } from "../profil.js";
 
 const TZ = "Europe/Berlin"; // Tag und Woche gelten für alle gleich
 const STUNDE = 3600_000;
@@ -61,7 +62,17 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     for (let i = 0; i < wochentag; i++) { const x = Number(g.xpTage[plusTage(datum, -i)]); if (x > 0 && isFinite(x)) woche += Math.round(x); }
     const b = obj(netz.bilanz[id]);
     const outfit = settings.antje && typeof settings.outfit === "string" && /^[a-z0-9-]{1,40}$/.test(settings.outfit) && obj(settings.sammlung)[`outfit:${settings.outfit}`] ? settings.outfit : null;
-    return { id, name: name(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}) };
+    const avatar = avatarVon(settings);
+    return { id, name: name(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}), ...(avatar ? { avatar } : {}) };
+  };
+  // Ganze Profilseite, nur für Freunde und einen selbst
+  const profilSeite = (k, id) => {
+    if (!konto(id) || (id !== k && !sindFreunde(k, id))) throw fehler(404, "Person nicht gefunden");
+    const l = obj(lernstand(id));
+    const { datum } = heute();
+    const days = obj(obj(l.lists).days);
+    const xp = Number(obj(obj(l.settings).gamification).xp);
+    return { ...profil(id), xp: xp > 0 && isFinite(xp) ? Math.round(xp) : 0, tage: lerntage(days, datum) };
   };
 
   const suche = (k, q) => {
@@ -128,7 +139,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     const ids = global ? konten().map((x) => x.id).filter((id) => einstellungen(id).global) : [k, ...freundeVon(k)];
     const { datum, wochentag } = heute();
     const liste = ids.map(profil).sort((x, y) => y.woche - x.woche || y.serie - x.serie || x.name.localeCompare(y.name, "de"))
-      .map((p) => ({ name: p.name, woche: p.woche, serie: p.serie, siege: p.siege, turniere: p.turniere, ich: p.id === k, ...(p.outfit ? { outfit: p.outfit } : {}) }));
+      .map((p) => ({ name: p.name, woche: p.woche, serie: p.serie, siege: p.siege, turniere: p.turniere, ich: p.id === k, ...(global ? {} : { id: p.id }), ...(p.outfit ? { outfit: p.outfit } : {}), ...(p.avatar ? { avatar: p.avatar } : {}) }));
     return { ab: plusTage(datum, 1 - wochentag), dabei: !global || einstellungen(k).global, liste };
   };
 
@@ -530,6 +541,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
       if (r[1] === "anfragen" && r.length === 2 && m === "POST") return gut(anfragen(k, (await body()).konto));
       if (r[1] === "anfragen" && r.length === 3 && m === "POST") return gut(beantworten(k, r[2], (await body()).annehmen === true));
       if (r[1] === "anfragen" && r.length === 3 && m === "DELETE") { ohneAnfragen(k, r[2]); sichereNetz(); return gut(uebersicht(k)); }
+      if (r.length === 2 && m === "GET") return gut(profilSeite(k, r[1]));
       if (r.length === 2 && m === "DELETE") return gut(entfernen(k, r[1]));
     }
     if (r[0] === "challenge") {

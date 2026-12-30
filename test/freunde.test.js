@@ -89,6 +89,26 @@ test("Scoreboard: Freunde immer, global nur mit Zustimmung, Woche ab Montag, ohn
   assert.deepEqual((await u.ruf("k1", "GET", "freunde/scoreboard?art=global")).liste, []);
 });
 
+test("Profil: Bild und Lerntage nur für Freunde, Bild auch im Scoreboard", async () => {
+  const u = aufbau();
+  u.lern.k2 = {
+    settings: { avatar: { fell: "mint", kopf: "helm", gesicht: '"><script>', boese: "x", koerper: 3 }, gamification: { xp: 340, xpTage: { "2026-12-30": 60 }, streak: 2, lastStreakDate: "2026-12-30" }, examDay: "2027-05-01" },
+    lists: { days: { "2026-12-30": { n: 12, richtig: 3 }, "2026-12-29": { n: 0 }, "2026-01-01": { n: 9 }, kaputt: { n: 4 } } },
+  };
+  await assert.rejects(u.ruf("k1", "GET", "freunde/k2"), status(404));
+  await u.ruf("k1", "POST", "freunde/anfragen", { konto: "k2" });
+  await assert.rejects(u.ruf("k1", "GET", "freunde/k2"), status(404), "eine offene Anfrage reicht nicht");
+  await u.ruf("k2", "POST", "freunde/anfragen/k1", { annehmen: true });
+  assert.deepEqual(await u.ruf("k1", "GET", "freunde/k2"), { id: "k2", name: "Ben", woche: 60, serie: 2, ziel: true, siege: 0, turniere: 0, avatar: { fell: "mint", kopf: "helm" }, xp: 340, tage: { "2026-12-30": { n: 12 } } });
+  assert.equal((await u.ruf("k1", "GET", "freunde/k1")).name, "Anna", "das eigene geht immer");
+  assert.deepEqual((await u.ruf("k1", "GET", "freunde/scoreboard")).liste.map((x) => [x.id, x.avatar]), [["k2", { fell: "mint", kopf: "helm" }], ["k1", undefined]]);
+  await u.ruf("k2", "PUT", "freunde/einstellungen", { global: true });
+  const g = (await u.ruf("k3", "GET", "freunde/scoreboard?art=global")).liste;
+  assert.deepEqual([g[0].avatar.kopf, "id" in g[0]], ["helm", false]);
+  await u.ruf("k1", "DELETE", "freunde/k2");
+  await assert.rejects(u.ruf("k1", "GET", "freunde/k2"), status(404));
+});
+
 test("Aufgaben: nur kurze, sichtbare Auswahlfragen aus der Bank", () => {
   assert.ok(schnell(BANK["mlf1-1"]));
   for (const id of ["versteckt", "freiwillig", "lang", "r1"]) assert.ok(!schnell(BANK[id]), id);
