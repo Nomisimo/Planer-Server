@@ -53,7 +53,8 @@ export const besser = (x, y) => y.punkte - x.punkte || (y.richtig || 0) - (x.ric
 export const rangliste = (ergebnisse) => Object.entries(ergebnisse).map(([konto, e]) => ({ konto, ...e })).sort(besser);
 export const siegerVon = (ergebnisse) => {
   const l = rangliste(ergebnisse);
-  return l.length < 2 ? [] : l.filter((e) => besser(e, l[0]) === 0).map((e) => e.konto);
+  if (l.length < 2 || !(l[0].punkte || l[0].richtig)) return []; // ohne einen Treffer gewinnt niemand
+  return l.filter((e) => besser(e, l[0]) === 0).map((e) => e.konto);
 };
 
 // ---- Blitzduell ----
