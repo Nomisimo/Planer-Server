@@ -417,6 +417,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     if (text.length > MAX_FORTSCHRITT) { cache.delete(id); throw fehler(413, "Speicher voll: lösche altes Material"); }
     f.rev++;
     atomar(fortschrittDatei(id), JSON.stringify(f));
+    try { freunde.gelernt(id); } catch (e) { console.warn(`Freunde: ${e.message}`); }
     return f.rev;
   };
 
@@ -426,7 +427,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     lernstand: (id) => fortschritt(id),
     aufgaben: () => bank.aufgaben,
     konto: (id) => konten.find((x) => x.id === id) || null,
-    zusatz: (id, datum) => freunde.zusatz(id, datum),
+    zusatz: (id) => freunde.zusatz(id),
     ...pushCfg,
   });
 

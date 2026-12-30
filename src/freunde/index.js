@@ -36,9 +36,9 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   const f0 = obj(lies(datei("freunde.json"), {}));
   const netz = { paare: Array.isArray(f0.paare) ? f0.paare : [], anfragen: Array.isArray(f0.anfragen) ? f0.anfragen : [], einstellungen: obj(f0.einstellungen), bilanz: obj(f0.bilanz) };
   const s0 = obj(lies(datei("spiele.json"), {}));
-  const spiele = obj(s0.spiele), turniere = obj(s0.turniere), tage = obj(s0.tage);
+  const spiele = obj(s0.spiele), turniere = obj(s0.turniere), tage = obj(s0.tage), gelerntAm = obj(s0.gelerntAm); // gelerntAm: { konto: Tag, an dem das Ziel zuletzt geschafft war }
   const sichereNetz = () => atomar(datei("freunde.json"), JSON.stringify(netz));
-  const sichereSpiele = () => atomar(datei("spiele.json"), JSON.stringify({ spiele, turniere, tage }));
+  const sichereSpiele = () => atomar(datei("spiele.json"), JSON.stringify({ spiele, turniere, tage, gelerntAm }));
 
   const konto = (id) => konten().find((k) => k.id === id) || null;
   const name = (id) => (konto(id) || {}).name || "Gelöschtes Konto";
@@ -466,20 +466,25 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   // Zahl am Symbol: Spiele, in denen man dran ist, Einladungen und Freundschaftsanfragen
   const offen = (k) => meineSpiele(k).filter((s) => binDran(s, k)).length + Object.values(turniere).filter((t) => t.stand === "anmeldung" && t.eingeladen[k] === "offen").length + netz.anfragen.filter((x) => x.an === k && konto(x.von)).length;
 
-  // Werte für die Mitteilungen (Bedingungen und Platzhalter), datum: heute in der Zeitzone der Person
-  const zusatz = (k, datum) => {
-    const da = freundeVon(k).filter((id) => {
-      if (!einstellungen(id).zeigen) return false;
-      const l = obj(lernstand(id));
-      return zielGeschafft(spielstand(obj(l.settings), obj(obj(l.lists).days), datum), datum);
-    }).map(name).sort((x, y) => x.localeCompare(y, "de"));
+  // Werte für die Mitteilungen (Bedingungen und Platzhalter)
+  const zusatz = (k) => {
     const ko = meineSpiele(k).filter((s) => s.art === "ko" && binDran(s, k));
     return {
-      freundeGelernt: da.length,
-      ...(da.length ? { freundeNamen: da.length === 1 ? da[0] : da.length === 2 ? `${da[0]} und ${da[1]}` : `${da[0]}, ${da[1]} und ${da.length - 2} weitere` } : {}),
       koOffen: ko.length,
       ...(ko.length ? { gegner: name(ko[0].spieler.find((x) => x !== k)) } : {}),
     };
+  };
+
+  // Nach jedem Speichern des Lernstands: Ist das Tagesziel gerade geschafft, erfahren es die Freunde sofort, einmal am Tag.
+  // Gemerkt wird auch ohne Erlaubnis, sonst käme beim Einschalten eine verspätete Nachricht.
+  const gelernt = (k) => {
+    const { datum } = heute();
+    if (gelerntAm[k] === datum) return;
+    const l = obj(lernstand(k));
+    if (!zielGeschafft(spielstand(obj(l.settings), obj(obj(l.lists).days), datum), datum)) return;
+    gelerntAm[k] = datum;
+    sichereSpiele();
+    if (einstellungen(k).zeigen) for (const id of freundeVon(k)) melde("freunde-gelernt", id, { gegner: name(k) });
   };
 
   const live = erstelleLive({
@@ -489,6 +494,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   });
 
   const kontoEntfernen = (k) => {
+    delete gelerntAm[k];
     live.kontoEntfernen(k);
     netz.paare = netz.paare.filter((p) => p.a !== k && p.b !== k);
     netz.anfragen = netz.anfragen.filter((x) => x.von !== k && x.an !== k);
@@ -579,5 +585,5 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   timer?.unref?.();
   const stop = () => { if (timer) clearInterval(timer); };
 
-  return { behandle, sindFreunde, profil, offen, zusatz, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
+  return { behandle, sindFreunde, profil, offen, zusatz, gelernt, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
 };
