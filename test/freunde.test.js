@@ -119,7 +119,7 @@ test("Aufgaben: nur kurze, sichtbare Auswahlfragen aus der Bank", () => {
   assert.ok(t.some((x) => x.id === "z1") && t.some((x) => x.id === "r1" && x.rechnen && Number.isInteger(x.seed)));
   const l = leiterFragen(BANK);
   assert.equal(l.length, 12);
-  const n = l.map((x) => BANK[x.id].niveau);
+  const n = l.map((x) => BANK[x.id].niveau ?? 2); // ohne Stufe zählt eine Aufgabe als mittel
   assert.deepEqual(n, [...n].sort());
   for (const a of aussagen(BANK, 40)) assert.equal(a.stimmt, a.gezeigt === a.a);
   assert.deepEqual(tagesFragen({}), []);
