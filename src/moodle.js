@@ -9,6 +9,10 @@
 //   <DATA_DIR>/lernen/moodle-konten.json   { konto: { url, token, name, seit } }   (nur für den Server lesbar)
 // Er steht nicht in Sicherungen und geht nie an die App.
 //
+// Wo liegt was im Kurs? Moodle sagt das nur angemeldeten Personen (core_course_get_contents). Der Server fragt mit dem
+// Zugang der Person, die gerade in der App ist, höchstens einmal am Tag je Kurs, und merkt sich für alle Freigeschalteten in
+//   <DATA_DIR>/lernen/moodle-stellen.json  { url, kurse: { <kurs>: { stand, module: { <modul>: [abschnitt, name] }, kontext: { <kontext>: modul } } } }
+//
 // Adresse der Moodle: MOODLE_URL oder, ohne die Angabe, aus den Kurs-Links der Admins, sonst aus den Quellen der Aufgaben.
 import fs from "node:fs";
 import path from "node:path";
@@ -18,6 +22,10 @@ import { pipeline } from "node:stream/promises";
 const DIENST = "moodle_mobile_app";
 const FRIST = 20_000;
 const FEHLVERSUCHE = 5; // je Konto in 15 Minuten, damit Moodle das Konto nicht sperrt
+
+const FRISCH = 24 * 60 * 60_000; // so lange gilt die Kursübersicht
+const NOCHMAL = 60 * 60_000; // danach neuer Versuch, wenn ein Konto einen Kurs nicht sehen darf
+const MAX_KURSE = 40;
 
 const fehler = (status, text, grund) => Object.assign(new Error(text), { status, ...(grund ? { grund } : {}) });
 const verbinden = (text) => fehler(409, text, "moodle-verbinden");
@@ -41,7 +49,24 @@ export const dateiPfad = (link, basis) => {
   return m ? m[1] : null;
 };
 
-export const erstelleMoodle = ({ dir, basisUrl = "", links = () => [] }) => {
+const ZEICHEN = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", "#039": "'", nbsp: " " };
+const klartext = (s) => String(s || "").replace(/<[^>]*>/g, "").replace(/&(amp|lt|gt|quot|#0?39|nbsp);/g, (_, n) => ZEICHEN[n]).replace(/\s+/g, " ").trim();
+
+// Antwort von core_course_get_contents → { module, kontext }. Was die Person nur als Lehrkraft sieht, bleibt draußen.
+export const kursStellen = (abschnitte) => {
+  const module = {}, kontext = {};
+  for (const a of Array.isArray(abschnitte) ? abschnitte : []) {
+    if (!a || !Number.isInteger(a.id) || a.visible === 0) continue;
+    for (const m of Array.isArray(a.modules) ? a.modules : []) {
+      if (!m || !Number.isInteger(m.id) || m.visible === 0 || m.uservisible === false) continue;
+      module[m.id] = [a.id, klartext(m.name).slice(0, 200)];
+      if (Number.isInteger(m.contextid)) kontext[m.contextid] = m.id;
+    }
+  }
+  return { module, kontext };
+};
+
+export const erstelleMoodle = ({ dir, basisUrl = "", links = () => [], kurse = () => [] }) => {
   const datei = path.join(dir, "moodle-konten.json");
   let zugaenge = {};
   try { zugaenge = JSON.parse(fs.readFileSync(datei, "utf8")); } catch { /* noch keine */ }
@@ -151,6 +176,47 @@ export const erstelleMoodle = ({ dir, basisUrl = "", links = () => [] }) => {
     try { await pipeline(Readable.fromWeb(r.body), res); } catch { res.destroy(); }
   };
 
+  // ---- Stellen im Kurs ----
+  const stellenDatei = path.join(dir, "moodle-stellen.json");
+  let stellen = { url: "", kurse: {} };
+  try { stellen = JSON.parse(fs.readFileSync(stellenDatei, "utf8")); } catch { /* noch keine */ }
+  const versucht = new Map(); // „konto|kurs“ → Zeit
+  let laufend = null;
+  const stellenHolen = async (konto, z, ids) => {
+    let neu = false;
+    const einer = async () => {
+      for (let id = ids.shift(); id && zugaenge[konto] === z; id = ids.shift()) {
+        versucht.set(`${konto}|${id}`, Date.now());
+        let r;
+        try { r = await holeJson(`${z.url}/webservice/rest/server.php`, { wstoken: z.token, wsfunction: "core_course_get_contents", moodlewsrestformat: "json", courseid: id }); } catch { continue; }
+        if (r && r.errorcode === "invalidtoken") return trennen(konto);
+        if (!Array.isArray(r)) continue; // nicht eingeschrieben
+        stellen.kurse[id] = { stand: Date.now(), ...kursStellen(r) };
+        neu = true;
+      }
+    };
+    await Promise.all([einer(), einer(), einer()]);
+    if (!neu) return;
+    fs.writeFileSync(`${stellenDatei}.tmp`, JSON.stringify(stellen));
+    fs.renameSync(`${stellenDatei}.tmp`, stellenDatei);
+  };
+  // { module: { <modul>: [abschnitt, name] }, kontext: { <kontext>: modul } } über alle bekannten Kurse
+  const stellenLesen = async (konto) => {
+    const url = basis();
+    if (stellen.url !== url) stellen = { url, kurse: {} };
+    const alle = [...new Set([...kurse()].map(String).filter((k) => /^\d{1,12}$/.test(k)))].slice(0, MAX_KURSE);
+    if (laufend) await laufend;
+    const z = zugang(konto), jetzt = Date.now();
+    const alt = alle.filter((id) => !(jetzt - (stellen.kurse[id] || { stand: 0 }).stand < FRISCH) && !(jetzt - (versucht.get(`${konto}|${id}`) || 0) < NOCHMAL));
+    if (z && alt.length && !laufend) {
+      laufend = stellenHolen(konto, z, alt).finally(() => { laufend = null; });
+      await laufend;
+    }
+    const out = { module: {}, kontext: {} };
+    for (const id of alle) if (stellen.kurse[id]) { Object.assign(out.module, stellen.kurse[id].module); Object.assign(out.kontext, stellen.kurse[id].kontext); }
+    return out;
+  };
+
   // Wege unter /api/lernen/moodle/…
   const behandle = async (req, res, r, k, { json, lesen }) => {
     const m = req.method;
@@ -160,6 +226,7 @@ export const erstelleMoodle = ({ dir, basisUrl = "", links = () => [] }) => {
       if (m === "POST") return json(res, 200, await anmelden(k.id, (await lesen(req)) || {})), true;
       if (m === "DELETE") return trennen(k.id), json(res, 200, status(k.id)), true;
     }
+    if (r[0] === "stellen" && m === "GET") return json(res, 200, await stellenLesen(k.id)), true;
     if (r[0] === "datei" && m === "POST") return await dateiSenden(k.id, ((await lesen(req)) || {}).url, res), true;
     return false;
   };

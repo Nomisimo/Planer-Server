@@ -100,6 +100,7 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/kalibrierung` | anonym, nur mit Zustimmung in der App: `{ antworten: [{ aufgabe, q, sek, elo, start }] }`. Der Server rechnet je Aufgabe eine Schwierigkeit (Elo, abklingendes K) und die Zielzeit (Median richtiger Antworten) und liefert sie ab 5 Antworten in `GET /api/lernen/aufgaben` als `schwierigkeit`, `zielzeit`, `antworten` mit. Gespeichert wird nur je Aufgabe in `kalibrierung.json`, nie wer geantwortet hat. Eine inhaltliche Korrektur setzt die Messung zurück. |
 | `GET/POST /api/lernen/fortschritt` | eigener Lernstand; POST `{ aenderungen: [{ liste, id, wert\|null }], settings? }` |
 | `GET/POST/DELETE /api/lernen/moodle/konto` | eigenes Moodle-Konto: Stand, verbinden (`{ name, passwort }`), trennen. Nur für freigeschaltete Konten |
+| `GET /api/lernen/moodle/stellen` | wo Material im Kurs liegt: `{ module: { <modul>: [abschnitt, name] }, kontext: { <kontext>: modul } }`. Fragt Moodle mit dem verbundenen Konto, höchstens einmal am Tag je Kurs |
 | `POST /api/lernen/moodle/datei` | `{ url }` einer Moodle-Datei (`…/pluginfile.php/…`) → die Datei. `409` mit `grund: "moodle-verbinden"`, wenn das Konto noch nicht oder nicht mehr verbunden ist |
 | `POST /api/lernen/meldungen` | „Stimmt nicht“: `{ aufgabe, text, vorschlag?: { q, a, options, erkl, quelle } }` |
 | `GET /api/lernen/meldungen`, `PUT …/:id` | Admins alle, sonst die eigenen mit Ergebnis; Admin: `{ erledigt }` |
