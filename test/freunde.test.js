@@ -319,28 +319,51 @@ test("Konto löschen räumt Freundschaften, Spiele und Turniere auf", async () =
   assert.equal((await u.ruf("k1", "GET", "spiele")).turniere[0].stand, "fertig");
 });
 
-test("Mitteilung „Freunde haben gelernt“: beide Seiten müssen zustimmen, einmal am Tag gebündelt", async () => {
+test("Mitteilung „Freunde haben gelernt“: sofort beim Tagesziel, einmal am Tag, beide Seiten müssen zustimmen", async () => {
   const u = aufbau();
-  for (const k of ["k2", "k3", "k4", "k5"]) await u.freunde("k1", k);
-  const fertig = { settings: { gamification: { streak: 1, lastStreakDate: "2026-12-30", xpTage: { "2026-12-30": 80 } } }, lists: {} };
-  for (const k of ["k2", "k3", "k4", "k5"]) u.lern[k] = fertig;
-  assert.equal(u.f().zusatz("k1", "2026-12-30").freundeGelernt, 0, "ohne Erlaubnis der Freunde nichts");
-  for (const k of ["k2", "k3", "k4"]) await u.ruf(k, "PUT", "freunde/einstellungen", { zeigen: true });
-  assert.equal(u.f().zusatz("k1", "2026-12-30").freundeNamen, "Ben, Cem und 1 weitere");
+  await u.freunde("k1", "k2");
+  await u.freunde("k3", "k2");
+  await u.freunde("k1", "k4");
+  u.gemeldet.length = 0;
+  const xp = (n, tag = "2026-12-30") => ({ settings: { gamification: { streak: 1, xpTage: { [tag]: n } } }, lists: {} });
+  await u.ruf("k2", "PUT", "freunde/einstellungen", { zeigen: true });
+  u.lern.k2 = xp(30);
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 0, "Ziel noch nicht geschafft");
+  u.lern.k2 = xp(60);
+  u.f().gelernt("k2"); u.f().gelernt("k2");
+  assert.deepEqual(u.gemeldet, [["freunde-gelernt", "k1", { gegner: "Ben" }], ["freunde-gelernt", "k3", { gegner: "Ben" }]]);
+  u.neustart();
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 2, "auch nach einem Neustart nicht doppelt");
+  // Ohne Erlaubnis nichts, auch nicht nachträglich beim Einschalten
+  u.lern.k4 = xp(60);
+  u.f().gelernt("k4");
+  await u.ruf("k4", "PUT", "freunde/einstellungen", { zeigen: true });
+  u.f().gelernt("k4");
+  assert.equal(u.gemeldet.length, 2);
+  u.vor(24);
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 2, "gestern zählt nicht für heute");
+  u.lern.k2 = xp(60, "2026-12-31");
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 4);
+
   const gesendet = [];
   let settings = {};
   const m = erstelleMitteilungen({
     dir: fs.mkdtempSync(path.join(os.tmpdir(), "mitt-")), takt: false, uhr: () => new Date("2026-12-30T17:05:00Z"),
-    konto: (id) => ({ id, name: "Anna" }), lernstand: () => ({ settings, lists: {} }), zusatz: (id, d) => u.f().zusatz(id, d),
+    konto: (id) => ({ id, name: "Anna" }), lernstand: () => ({ settings, lists: {} }), zusatz: (id) => u.f().zusatz(id),
     kanaele: { webpush: { pruefeZiel, senden: async (_, n) => { gesendet.push(n); return "ok"; } } },
   });
   await m.behandle({ method: "POST" }, null, ["geraete"], { id: "k1" }, { json: () => {}, lesen: async () => ({ kanal: "webpush", ziel: { endpoint: "https://web.push.apple.com/Qabcdef", keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } }, name: "iPhone", zeitzone: "Europe/Berlin", adresse: "https://planer.example.org" }) });
-  await m.tick();
+  const melden = () => m.ausloesen("freunde-gelernt", "k1", { werte: { gegner: "Ben" } });
+  await melden();
   assert.equal(gesendet.length, 0, "Voreinstellung ist aus");
   settings = { mitteilungen: { an: ["freunde-gelernt"] } };
-  await m.tick(); await m.tick();
+  await melden();
   assert.equal(gesendet.length, 1);
-  assert.match(gesendet[0].text, /Ben, Cem und 1 weitere/);
+  assert.match(gesendet[0].titel, /^Ben /);
   // Ereignisse: nicht öfter als sechsmal am Tag
   for (let i = 0; i < 9; i++) await m.ausloesen("spiel-dran", "k1", { werte: { gegner: "Ben", spielname: "Blitzduell" } });
   assert.equal(gesendet.length, 7);
@@ -350,8 +373,9 @@ test("Mitteilung „Freunde haben gelernt“: beide Seiten müssen zustimmen, ei
 });
 
 test("Über HTTP: Anmeldung nötig, Zahl in /stand, Freundschaften ziehen mit der Sicherung um", async () => {
-  const server = () => starteServer({ port: 0, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "fs-")), host: "127.0.0.1", lernen: { adminName: "Momo", adminPasswort: "geheim-123" } });
-  const a = await server(), b = await server();
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "fs-"));
+  const server = (dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "fs-"))) => starteServer({ port: 0, dataDir, host: "127.0.0.1", lernen: { adminName: "Momo", adminPasswort: "geheim-123" } });
+  const a = await server(dirA), b = await server();
   const ruf = async (s, method, p, token, body) => {
     const r = await fetch(`http://127.0.0.1:${s.port}/api/lernen/${p}`, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: r.status, body: await r.json() };
@@ -369,6 +393,10 @@ test("Über HTTP: Anmeldung nötig, Zahl in /stand, Freundschaften ziehen mit de
     await ruf(a, "PUT", "freunde/einstellungen", tl, { global: true });
     assert.equal((await ruf(a, "POST", "spiele", momo, { art: "rennen", gegner: [lea.id] })).status, 409, "ohne Aufgaben kein Spiel");
     assert.equal((await ruf(a, "GET", "freunde/quatsch", momo)).status, 404);
+    // Speichern des Lernstands prüft das Tagesziel
+    const tag = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin" }).format(new Date());
+    assert.equal((await ruf(a, "POST", "fortschritt", tl, { settings: { gamification: { streak: 1, xpTage: { [tag]: 60 } } } })).status, 200);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dirA, "lernen", "spiele.json"), "utf8")).gelerntAm, { [lea.id]: tag });
     const sicherung = (await ruf(a, "GET", "sicherung", momo)).body;
     const m2 = await an(b, "Momo", "geheim-123");
     for (let i = 0; i < 2; i++) assert.equal((await ruf(b, "POST", "sicherung", m2, { sicherung })).status, 200);

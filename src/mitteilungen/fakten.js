@@ -81,14 +81,14 @@ export const fakten = ({ jetzt, zeitzone, lernstand, aufgaben = {}, name = "", z
     faellig: faellig(lists, aufgaben, jetzt),
     minuten: zahl(settings.minuten) || 20,
     name: String(name || ""),
-    // Freunde und Spiele, siehe freunde/index.js: freundeGelernt, freundeNamen, koOffen, gegner
+    // Freunde und Spiele, siehe freunde/index.js: koOffen, gegner
     ...zusatz,
   };
   return f;
 };
 
 // Bekannte Werte: für die Prüfung der Inhalte (Bedingungen und Platzhalter)
-export const WERTE = ["datum", "wochentag", "zielGeschafft", "xpHeute", "heuteGelernt", "serie", "schutz", "tageBisPruefung", "tageOhneLernen", "faellig", "minuten", "name", "freundeGelernt", "freundeNamen", "koOffen", "gegner", "spielname"];
+export const WERTE = ["datum", "wochentag", "zielGeschafft", "xpHeute", "heuteGelernt", "serie", "schutz", "tageBisPruefung", "tageOhneLernen", "faellig", "minuten", "name", "koOffen", "gegner", "spielname"];
 
 // Bedingung: alle Angaben müssen zutreffen. Fester Wert, Bereich { ab, bis } oder Auswahl { in: [...] }.
 export const passt = (wenn, f) => Object.entries(obj(wenn)).every(([k, b]) => {
