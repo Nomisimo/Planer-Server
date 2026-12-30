@@ -92,7 +92,7 @@ test("Scoreboard: Freunde immer, global nur mit Zustimmung, Woche ab Montag, ohn
 test("Profil: Bild und Lerntage nur für Freunde, Bild auch im Scoreboard", async () => {
   const u = aufbau();
   u.lern.k2 = {
-    settings: { avatar: { fell: "mint", kopf: "helm", mund: '"><script>', boese: "x", augen: 3 }, gamification: { xp: 340, xpTage: { "2026-12-30": 60 }, streak: 2, lastStreakDate: "2026-12-30" }, examDay: "2027-05-01" },
+    settings: { avatar: { fell: "mint", kopf: "helm", gesicht: '"><script>', boese: "x", koerper: 3 }, gamification: { xp: 340, xpTage: { "2026-12-30": 60 }, streak: 2, lastStreakDate: "2026-12-30" }, examDay: "2027-05-01" },
     lists: { days: { "2026-12-30": { n: 12, richtig: 3 }, "2026-12-29": { n: 0 }, "2026-01-01": { n: 9 }, kaputt: { n: 4 } } },
   };
   await assert.rejects(u.ruf("k1", "GET", "freunde/k2"), status(404));

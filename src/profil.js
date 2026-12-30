@@ -2,7 +2,7 @@
 // avatar (settings.avatar) sind nur kurze Kennungen je Feld, gezeichnet wird in der App (src/antje/designer.js).
 import { plusTage } from "./mitteilungen/fakten.js";
 
-export const FELDER = ["fell", "augen", "mund", "detail", "kopf", "kopfFarbe", "oberteil", "oberteilFarbe", "brille", "haende", "grund"];
+export const FELDER = ["fell", "gesicht", "kopf", "kopfFarbe", "helmFarbe", "koerper", "jackeFarbe", "grund"];
 export const WOCHEN = 10;
 
 const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
