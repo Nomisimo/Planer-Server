@@ -131,6 +131,7 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 | `GET …/freunde/suche?q=` | Namen ab drei Buchstaben, höchstens 10 Treffer, nur wer gefunden werden will |
 | `POST …/freunde/anfragen` | `{ konto }`. Hat die Person schon gefragt, sind beide gleich befreundet |
 | `POST/DELETE …/freunde/anfragen/:konto` | `{ annehmen }` beantworten, eigene zurückziehen |
+| `GET …/freunde/:konto` | Profil einer befreundeten Person: Profilbild (`avatar`), XP, Serie und Lerntage der letzten zehn Wochen (`tage`, nur Tag und Anzahl) |
 | `DELETE …/freunde/:konto` | Freundschaft beenden, ohne Mitteilung |
 | `PUT …/freunde/einstellungen` | `{ global?, suchbar?, zeigen? }` |
 | `GET …/freunde/scoreboard?art=freunde\|global` | Punkte seit Montag, Serie, gewonnene Spiele |
