@@ -8,7 +8,7 @@
 //   aufgabe    Änderung einer Aufgabe: aenderung { feld: neuer Wert | null }, basis { feld: Wert beim Einreichen }
 //   neu        neue Aufgabe: neu { id, ...Inhalt }
 //   verbergen, zeigen
-//   import     viele Aufgaben auf einmal, Inhalt in pool/<id>.json
+//   import     viele Aufgaben auf einmal, dazu ids zum Verbergen oder Wiederzeigen, Inhalt in pool/<id>.json
 //   lexikon    ein Lexikon-Eintrag: lexikon { id, ... } (aus: ausblenden, loeschen: Server-Fassung entfernen)
 //   inhalt     ganze Datei für moodle oder nachschlagewerk, Inhalt in pool/<id>.json
 // status: offen | frei | abgelehnt | erledigt. „erledigt“ (true/false) bleibt für ältere Apps.
@@ -21,6 +21,7 @@ import path from "node:path";
 const MAX_EINTRAEGE = 2000;
 const MAX_PAKET = 5000;
 const ARTEN = ["meldung", "aufgabe", "neu", "verbergen", "zeigen", "import", "lexikon", "inhalt"];
+const SCHALTER = ["verbergen", "zeigen"];
 const MIT_PAKET = ["import", "inhalt"];
 const LEX_FELDER = ["titel", "fach", "themen", "stichworte", "text", "tabelle", "grafik", "bildtext", "siehe", "quelle", "aus"];
 
@@ -140,9 +141,14 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
   };
 
   // Import-Datei: ein Eintrag für das ganze Paket. Unveränderte Aufgaben kommen gar nicht erst hinein.
-  const importieren = ({ aufgaben, notiz = "" } = {}, k) => {
+  // verbergen, zeigen: ids von Aufgaben, die mit der Freigabe verschwinden oder wieder erscheinen
+  const importieren = ({ aufgaben, verbergen, zeigen, notiz = "" } = {}, k) => {
+    const schalter = { verbergen, zeigen };
+    const mitSchalter = verbergen !== undefined || zeigen !== undefined;
+    if (aufgaben === undefined && mitSchalter) aufgaben = [];
     if (!Array.isArray(aufgaben)) throw fehler(400, "aufgaben muss eine Liste sein");
-    if (aufgaben.length > MAX_PAKET) throw fehler(413, `Höchstens ${MAX_PAKET} Aufgaben je Import`);
+    for (const art of SCHALTER) if (schalter[art] !== undefined && !Array.isArray(schalter[art])) throw fehler(400, `${art} muss eine Liste von ids sein`);
+    if (aufgaben.length + SCHALTER.reduce((n, art) => n + (schalter[art] || []).length, 0) > MAX_PAKET) throw fehler(413, `Höchstens ${MAX_PAKET} Aufgaben je Import`);
     const out = { neu: 0, aktualisiert: 0, grafik: 0, unveraendert: 0, fremd: [], fehlerhaft: [] };
     const paket = new Map(), basis = {};
     for (const roh of aufgaben) {
@@ -155,13 +161,28 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
       if (art !== "neu") basis[roh.id] = bank().aufgaben[roh.id].geaendert || null;
       paket.set(roh.id, { ...a, id: roh.id });
     }
-    if (!paket.size) return { ...out, meldung: null };
+    const ids = {};
+    if (mitSchalter) {
+      out.unbekannt = [];
+      for (const art of SCHALTER) {
+        ids[art] = [...new Set(schalter[art] || [])].filter((id) => {
+          const a = typeof id === "string" && Object.hasOwn(bank().aufgaben, id) ? bank().aufgaben[id] : null;
+          if (!a) out.unbekannt.push(id);
+          return a && schaltet(art, a);
+        });
+        out[art] = ids[art].length;
+      }
+      if (ids.verbergen.some((id) => ids.zeigen.includes(id))) throw fehler(400, "Eine Aufgabe steht zugleich unter verbergen und zeigen");
+    }
+    const n = paket.size + SCHALTER.reduce((x, art) => x + (ids[art] || []).length, 0);
+    if (!n) return { ...out, meldung: null };
     // „grafik“ zählt alles, was den Lernstand nicht zurücksetzt: nur Grafik, Quelle oder Verweise geändert
-    const zahlen = { neu: out.neu, aktualisiert: out.aktualisiert, grafik: out.grafik };
-    const e = einreichen({ art: "import", q: `${paket.size} ${paket.size === 1 ? "Aufgabe" : "Aufgaben"} aus einer Datei`, text: "", notiz: kurz(notiz, 300), zahlen }, k);
-    atomar(paketDatei(e.id), JSON.stringify({ aufgaben: [...paket.values()], basis }));
+    const zahlen = { neu: out.neu, aktualisiert: out.aktualisiert, grafik: out.grafik, ...(mitSchalter ? { verbergen: out.verbergen, zeigen: out.zeigen } : {}) };
+    const e = einreichen({ art: "import", q: `${n} ${n === 1 ? "Aufgabe" : "Aufgaben"} aus einer Datei`, text: "", notiz: kurz(notiz, 300), zahlen }, k);
+    atomar(paketDatei(e.id), JSON.stringify({ aufgaben: [...paket.values()], basis, ...ids }));
     return { ...out, meldung: e.id };
   };
+  const schaltet = (art, a) => !a.verborgen === (art === "verbergen");
   const paketArt = (id, a) => {
     const alt = Object.hasOwn(bank().aufgaben, id) ? bank().aufgaben[id] : null;
     if (!alt) return "neu";
@@ -259,6 +280,11 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
     bank().aufgaben[a.id] = { ...a, version: 1, geaendert: jetzt(), von: e.von, vonId: e.vonId };
     return zeile(e, k, { ziel: `aufgabe:${a.id}`, art: "neu", version: 1, titel: kurz(a.q) });
   };
+  const schalte = (a, art, e, k) => {
+    if (art === "verbergen") a.verborgen = true; else delete a.verborgen;
+    a.geaendert = jetzt();
+    return zeile(e, k, { ziel: `aufgabe:${a.id}`, art, version: a.version, titel: kurz(a.q) });
+  };
   const konflikt = () => fehler(409, "Der Inhalt wurde seit dieser Meldung schon geändert. Prüfe den Unterschied und gib sie dann trotzdem frei.");
   const lexZeile = (alt, neu, e, k) => zeile(e, k, {
     ziel: `lexikon:${neu.id}`, art: neu.loeschen ? "loeschen" : neu.aus ? "verbergen" : alt ? "aendern" : "neu", titel: neu.titel || (alt && alt.titel) || neu.id,
@@ -282,15 +308,23 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
         zeilen.push(art === "neu" ? legeAn({ ...a, id: roh.id }, e, k) : schreibeAufgabe(bank().aufgaben[roh.id], a, { ...e, notiz: e.notiz || "Neue Fassung aus Import-Datei" }, k, true));
         ergebnis[art === "aendern" ? "aktualisiert" : art]++;
       }
+      for (const art of SCHALTER) {
+        if (!p[art]) continue;
+        ergebnis[art] = 0;
+        for (const aid of p[art]) {
+          const a = Object.hasOwn(bank().aufgaben, aid) ? bank().aufgaben[aid] : null;
+          if (!a || !schaltet(art, a)) continue;
+          if (wahl && !wahl.has(aid)) { ergebnis.ausgelassen.push(aid); continue; }
+          zeilen.push(schalte(a, art, e, k));
+          ergebnis[art]++;
+        }
+      }
       if (!zeilen.length && ergebnis.ausgelassen.length) throw fehler(400, "Keine Aufgabe ausgewählt");
     } else if (e.art === "neu") {
       if (Object.hasOwn(bank().aufgaben, e.aufgabe)) throw fehler(409, "Die Aufgaben-ID gibt es inzwischen schon");
       zeilen.push(legeAn({ ...saubereAufgabe(e.neu), id: e.aufgabe }, e, k));
     } else if (e.art === "verbergen" || e.art === "zeigen") {
-      const a = aufgabeVon(e.aufgabe);
-      if (e.art === "verbergen") a.verborgen = true; else delete a.verborgen;
-      a.geaendert = jetzt();
-      zeilen.push(zeile(e, k, { ziel: `aufgabe:${a.id}`, art: e.art, version: a.version, titel: kurz(a.q) }));
+      zeilen.push(schalte(aufgabeVon(e.aufgabe), e.art, e, k));
     } else if (e.art === "lexikon") {
       const alle = lexikon();
       const alt = alle.find((x) => x.id === e.eintrag) || null;
@@ -361,11 +395,14 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
     if (e.art === "inhalt") return { ...e, inhalt: p.inhalt, bisher: (inhaltLesen(e.name) || {}).inhalt || null };
     return {
       ...e,
-      aufgaben: p.aufgaben.map((a) => {
+      aufgaben: [...p.aufgaben.map((a) => {
         const art = paketArt(a.id, a);
         const u = art === "neu" || art === "gleich" ? {} : unterschied(bank().aufgaben[a.id], a);
         return { id: a.id, art, konflikt: art !== "gleich" && paketKonflikt(p, a.id), ...(art === "neu" ? { neu: a } : { q: kurz(a.q, 300), ...u }) };
-      }),
+      }), ...SCHALTER.flatMap((art) => (p[art] || []).map((aid) => {
+        const a = Object.hasOwn(bank().aufgaben, aid) ? bank().aufgaben[aid] : null;
+        return { id: aid, art: a && schaltet(art, a) ? art : "gleich", konflikt: false, q: kurz(a && a.q, 300) };
+      }))],
     };
   };
 
@@ -387,7 +424,7 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
     const paketOk = (e) => {
       const p = Object.hasOwn(pool, e.id) ? pool[e.id] : null;
       if (!p || typeof p !== "object") return false;
-      return e.art === "import" ? Array.isArray(p.aufgaben) && p.aufgaben.every((a) => a && typeof a.id === "string" && ID.test(a.id)) && !!p.basis && typeof p.basis === "object"
+      return e.art === "import" ? Array.isArray(p.aufgaben) && p.aufgaben.every((a) => a && typeof a.id === "string" && ID.test(a.id)) && !!p.basis && typeof p.basis === "object" && SCHALTER.every((art) => p[art] === undefined || (Array.isArray(p[art]) && p[art].every((x) => typeof x === "string")))
         : ["moodle", "nachschlagewerk"].includes(e.name) && !!p.inhalt && typeof p.inhalt === "object" && !Array.isArray(p.inhalt);
     };
     const meldungen = (Array.isArray(s.meldungen) ? s.meldungen : []).filter((m) => {

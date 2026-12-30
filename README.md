@@ -94,7 +94,7 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `GET /api/lernen/stand` | Zähler für Aufgaben und eigenen Lernstand (zum Abfragen auf Änderungen) |
 | `GET /api/lernen/aufgaben` | alle Aufgaben mit Version und Sternen, Korrektur-Log, eigene Sterne |
 | `POST /api/lernen/aufgaben/:id/bewertung` | `{ sterne: 1..5 }`, `0` nimmt die eigene Bewertung zurück |
-| `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...] }` Admin: Datei als ein Paket in den Pool legen |
+| `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...], verbergen: [ids], zeigen: [ids] }` Admin: Datei als ein Paket in den Pool legen. Mit der Freigabe werden die Aufgaben unter `verbergen` für alle verborgen und die unter `zeigen` wieder sichtbar (beides optional) |
 | `POST /api/lernen/aufgaben`, `PUT …/:id`, `DELETE …/:id`, `POST …/:id/wiederherstellen` | anlegen, korrigieren (`{ aufgabe, notiz, zuruecksetzen }`), verbergen, wieder zeigen. Admin, landet im Pool. Mit `meldung: <id>` wird ein offener Pool-Eintrag überarbeitet statt neu angelegt |
 | `POST /api/lernen/lexikon` | Admin, landet im Pool: `{ eintrag, notiz, meldung? }`. Gleiche id wie ein eingebauter Eintrag ersetzt ihn, `aus: true` blendet ihn aus, `loeschen: true` entfernt die Server-Fassung |
 | `POST /api/lernen/kalibrierung` | anonym, nur mit Zustimmung in der App: `{ antworten: [{ aufgabe, q, sek, elo, start }] }`. Der Server rechnet je Aufgabe eine Schwierigkeit (Elo, abklingendes K) und die Zielzeit (Median richtiger Antworten) und liefert sie ab 5 Antworten in `GET /api/lernen/aufgaben` als `schwierigkeit`, `zielzeit`, `antworten` mit. Gespeichert wird nur je Aufgabe in `kalibrierung.json`, nie wer geantwortet hat. Eine inhaltliche Korrektur setzt die Messung zurück. |

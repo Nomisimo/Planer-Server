@@ -222,6 +222,35 @@ test("Pool: Vorschläge von Lernenden anpassen und freigeben, überholte Änderu
   } finally { await u.ende(); }
 });
 
+test("Import-Datei verbirgt viele Aufgaben auf einmal und zeigt sie wieder", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const pfad = "/api/lernen/aufgaben/import";
+    await u.frei(pfad, { aufgaben: [...BASIS, { id: "k3", type: "card", q: "Drei?", a: "3" }] }, admin);
+
+    // Neue Aufgabe und zwei verborgene in einer Datei, eine id gibt es nicht
+    const imp = (await u.post(pfad, { aufgaben: [{ id: "n1", type: "card", q: "Neu?", a: "ja" }], verbergen: ["b001", "m001", "b001", "gibtsnicht"] }, admin)).body;
+    assert.deepEqual([imp.neu, imp.verbergen, imp.zeigen, imp.unbekannt], [1, 2, 0, ["gibtsnicht"]]);
+    assert.ok(!(await u.aufgabe("b001", admin)).verborgen);
+    await u.neustart();
+    const p = (await u.req(`/api/lernen/meldungen/${imp.meldung}`, { token: admin })).body;
+    assert.deepEqual([p.zahlen.verbergen, p.aufgaben.map((x) => [x.id, x.art])], [2, [["n1", "neu"], ["b001", "verbergen"], ["m001", "verbergen"]]]);
+    const r = (await u.post(`/api/lernen/meldungen/${imp.meldung}/freigeben`, { auswahl: ["n1", "b001"] }, admin)).body;
+    assert.deepEqual([r.neu, r.verbergen, r.ausgelassen], [1, 1, ["m001"]]);
+    assert.deepEqual([(await u.aufgabe("b001", admin)).verborgen, (await u.aufgabe("b001", admin)).version, !!(await u.aufgabe("m001", admin)).verborgen], [true, 1, false]);
+    assert.equal((await u.req("/api/lernen/verlauf/aufgabe/b001", { token: admin })).body[0].art, "verbergen");
+
+    // Schon verborgen: nichts einzureichen. Wieder zeigen geht genauso, auch ohne „aufgaben“.
+    assert.equal((await u.post(pfad, { aufgaben: [], verbergen: ["b001"] }, admin)).body.meldung, null);
+    const z = (await u.frei(pfad, { zeigen: ["b001", "k3"] }, admin)).body;
+    assert.equal(z.zeigen, 1);
+    assert.ok(!(await u.aufgabe("b001", admin)).verborgen);
+
+    for (const b of [{ verbergen: "b001" }, { verbergen: ["b001"], zeigen: 1 }, {}]) assert.equal((await u.post(pfad, b, admin)).status, 400);
+  } finally { await u.ende(); }
+});
+
 test("Lexikon: Einträge einzeln ändern, ausblenden und entfernen, mit Freigabe und Verlauf", async () => {
   const u = await umgebung();
   try {
