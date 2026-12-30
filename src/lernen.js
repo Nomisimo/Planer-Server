@@ -12,6 +12,7 @@
 //   verlauf.jsonl          jede freigegebene Änderung mit altem und neuem Wert
 //   kalibrierung.json      { aufgabe: { d, n, zeiten: [...] } }  anonym, ohne Konto (Schwierigkeit je Aufgabe)
 //   fortschritt/<id>.json  { rev, settings, lists: { state, cards, lessons, materials, days } }
+//   moodle-stellen.json    wo Material im Moodle-Kurs liegt, siehe moodle.js (Zwischenspeicher, nicht in Sicherungen)
 //   moodle-konten.json     Zugänge zu Moodle je Konto, siehe moodle.js (nicht in Sicherungen)
 //   mitteilungen.json      Geräte für Mitteilungen und was gesendet wurde, siehe mitteilungen/index.js (nicht in Sicherungen)
 //   push-schluessel.json   Schlüssel für Web Push (nicht in Sicherungen)
@@ -365,7 +366,13 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     for (const teil of [i.faecher, i.themen]) for (const liste of Object.values(teil || {})) for (const l of Array.isArray(liste) ? liste : []) yield l && l.url;
     for (const a of Object.values(bank.aufgaben)) for (const l of String(a.quelle || "").match(/https:\/\/[^\s<>"]+/g) || []) if (/moodle|\/pluginfile\.php\//i.test(a.quelle)) yield l;
   };
-  const moodle = erstelleMoodle({ dir, basisUrl: moodleUrl, links: moodleLinks });
+  // Kurse aus dem Verzeichnis und den Kurs-Links: „…/course/view.php?id=12“ → 12
+  const moodleKurse = () => {
+    const i = lies(inhaltDatei("moodle"), {}).inhalt || {};
+    return [...Object.values(i.kurse || {}), ...[i.faecher, i.themen].flatMap((t) => Object.values(t || {})).flat()]
+      .map((l) => (/\/course\/view\.php\?(?:.*&)?id=(\d+)/.exec((l && l.url) || "") || [])[1]).filter(Boolean);
+  };
+  const moodle = erstelleMoodle({ dir, basisUrl: moodleUrl, links: moodleLinks, kurse: moodleKurse });
   const inhaltLesen = (name) => lies(inhaltDatei(name), null);
   const inhaltText = (inhalt, k) => {
     if (!inhalt || typeof inhalt !== "object" || Array.isArray(inhalt)) throw fehler(400, "inhalt muss ein Objekt sein");

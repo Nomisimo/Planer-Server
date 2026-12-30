@@ -20,6 +20,14 @@ const testMoodle = async () => {
     anfragen.push({ url: req.url, f });
     const json = (o, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
     if (req.url === "/login/token.php") return f.username === "lea.schule" && f.password === "schulpasswort" && f.service === "moodle_mobile_app" ? json({ token: gueltig, privatetoken: null }) : json({ error: "Ungültige Anmeldedaten", errorcode: "invalidlogin" });
+    if (f.wsfunction === "core_course_get_contents") {
+      if (f.wstoken !== gueltig) return json({ exception: "x", errorcode: "invalidtoken" });
+      if (f.courseid !== "12") return json({ exception: "x", errorcode: "requireloginerror" });
+      return json([
+        { id: 500, visible: 1, modules: [{ id: 91, name: "Licht &amp; Ton", contextid: 7001, visible: 1, uservisible: true }, { id: 92, name: "geheim", contextid: 7002, visible: 0 }] },
+        { id: 501, visible: 0, modules: [{ id: 93, name: "verborgen", contextid: 7003 }] },
+      ]);
+    }
     if (req.url === "/webservice/rest/server.php") return json({ fullname: "Lea Beispiel", userid: 7 });
     if (req.url.startsWith("/webservice/pluginfile.php/")) {
       if (f.token !== gueltig) return json({ error: "Token ungültig", errorcode: "invalidtoken" });
@@ -137,4 +145,29 @@ test("Moodle: Fehlversuche werden gebremst, ohne Adresse und ohne Netz kommt ein
 
   const w = await umgebung("http://127.0.0.1:1");
   try { assert.equal((await w.rj("POST", "/moodle/konto", w.admin, { name: "x", passwort: "y" })).status, 502); } finally { await w.ende(); }
+});
+
+test("Moodle: Stellen im Kurs, einmal geholt für alle Freigeschalteten", async () => {
+  const m = await testMoodle();
+  const u = await umgebung(m.url);
+  try {
+    const inhalt = { kurse: { LS01: { titel: "a", url: `${m.url}/course/view.php?id=12` } }, faecher: { ton: [{ titel: "b", url: `${m.url}/course/view.php?id=13` }] } };
+    const e = (await u.rj("PUT", "/inhalte/moodle", u.admin, { inhalt })).body;
+    assert.equal((await u.rj("POST", `/meldungen/${e.id}/freigeben`, u.admin, {})).status, 200);
+    assert.equal((await u.rj("GET", "/moodle/stellen", u.leaToken)).status, 403);
+    // Ohne verbundenes Konto fragt niemand bei Moodle nach
+    assert.deepEqual((await u.rj("GET", "/moodle/stellen", u.admin)).body, { module: {}, kontext: {} });
+    await u.rj("PUT", `/konten/${u.lea.id}`, u.admin, { moodle: true });
+    await u.rj("POST", "/moodle/konto", u.leaToken, { name: "lea.schule", passwort: "schulpasswort" });
+    const soll = { module: { 91: [500, "Licht & Ton"] }, kontext: { 7001: 91 } };
+    assert.deepEqual((await u.rj("GET", "/moodle/stellen", u.leaToken)).body, soll);
+    const fragen = () => m.anfragen.filter((a) => a.f.wsfunction === "core_course_get_contents").length;
+    assert.equal(fragen(), 2);
+    assert.deepEqual((await u.rj("GET", "/moodle/stellen", u.leaToken)).body, soll);
+    assert.deepEqual((await u.rj("GET", "/moodle/stellen", u.admin)).body, soll);
+    assert.equal(fragen(), 2);
+  } finally {
+    await u.ende();
+    await m.ende();
+  }
 });
