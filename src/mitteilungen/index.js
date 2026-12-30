@@ -232,12 +232,13 @@ export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), ko
     return { ok: r === "ok", ergebnis: r || "fehler" };
   };
 
+  const geraeteVon = (kontoId) => (geraete[kontoId] || []).map(ohneZiel);
   const ansicht = (kontoId) => ({
     an,
     ...(grund ? { grund } : {}),
     schluessel: oeffentlicherSchluessel,
     inhalte: inhalte.filter((e) => e.schalter).map((e) => ({ id: e.id, titel: e.titel, info: e.info, ...(e.ereignis ? { ereignis: true } : { zeit: e.zeit }), ...(e.vorgabeAus ? { vorgabeAus: true } : {}), zeitWaehlbar: e.zeitWaehlbar, wichtig: e.wichtig })),
-    geraete: (geraete[kontoId] || []).map(ohneZiel),
+    geraete: geraeteVon(kontoId),
   });
 
   // r: Pfad hinter /api/lernen/mitteilungen
@@ -258,5 +259,5 @@ export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), ko
   };
   const stop = () => { if (timer) clearInterval(timer); timer = null; };
 
-  return { an, grund, behandle, tick, ausloesen, kontoEntfernen, geraetEntfernen, start, stop, inhalte };
+  return { an, grund, behandle, tick, ausloesen, kontoEntfernen, geraetEntfernen, geraeteVon, start, stop, inhalte };
 };

@@ -3,8 +3,8 @@
 // docs/AUFGABEN-FORMAT.md), die die App in Aufgaben umwandelt und hochlädt.
 //
 // Ablage <DATA_DIR>/lernen/
-//   konten.json            [{ id, name, rolle: "admin"|"lernen", moodle?: true, salt, hash, erstellt }]
-//   tokens.json            { sha256(token): { konto, bis } }
+//   konten.json            [{ id, name, rolle: "admin"|"lernen", super?: true (nur Admins), moodle?: true, salt, hash, erstellt }]
+//   tokens.json            { sha256(token): { konto, bis, seit?, zuletzt?, geraet?: { name, app, art } } }
 //   aufgaben.json          { stand, aufgaben: { id: { id, version, geaendert, verborgen?, ...Inhalt } }, korrekturen: [...] }
 //   bewertungen.json       { aufgabe: { konto: 1..5 } }  Sterne, freiwillig
 //   meldungen.json         Meldungen-Pool: Hinweise und eingereichte Änderungen (siehe lernen-pool.js)
@@ -17,6 +17,7 @@
 //   mitteilungen.json      Geräte für Mitteilungen und was gesendet wurde, siehe mitteilungen/index.js (nicht in Sicherungen)
 //   freunde.json           Freundschaften, Zustimmungen und Bilanz, siehe freunde/index.js
 //   spiele.json            laufende Spiele, K.-o.-Runden und Tages-Challenge (nicht in Sicherungen)
+//   nutzung.json           neu gewichtete Aufgaben je Tag, ohne Konto, siehe nutzung.js (nicht in Sicherungen)
 //   push-schluessel.json   Schlüssel für Web Push (nicht in Sicherungen)
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen), hochgeladen oder aus dem GitHub-Release, siehe app-update.js
@@ -25,6 +26,11 @@
 // Anmeldung: POST /api/lernen/anmelden → Token, danach Authorization: Bearer <token>.
 // Konten legt nur ein Admin an. Den ersten Admin legt der Server beim Start aus
 // LERN_ADMIN_NAME und LERN_ADMIN_PASSWORT an, solange es noch kein Konto gibt.
+//
+// Super-Admins sind Admins, die zusätzlich Statistik und Geräte aller Nutzer und die anonyme Auswertung sehen
+// (nutzung.js), Sicherungen ziehen, die Web-App von Hand hochladen und Super-Admins ernennen. Als Zusatz zur Rolle
+// "admin" gespeichert, damit ältere Apps sie weiter als Admins erkennen. Gibt es keinen (erster Start mit dieser
+// Version), werden es alle Admins. Einer bleibt immer.
 //
 // Aufgaben, Lexikon und Moodle-Links ändern nur Admins. Jede Änderung (auch die eines Admins) kommt erst in den
 // Meldungen-Pool und gilt, sobald ein Admin sie freigibt. Alle anderen melden Fehler, gern mit Korrekturvorschlag.
@@ -40,6 +46,7 @@ import { erstelleZitadel } from "./zitadel.js";
 import { erstelleMitteilungen } from "./mitteilungen/index.js";
 import { erstelleAppUpdate } from "./app-update.js";
 import { erstelleFreunde } from "./freunde/index.js";
+import { erstelleNutzung, geraetAus, geraetAngaben } from "./nutzung.js";
 
 
 const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
@@ -69,6 +76,7 @@ const MANIFEST = {
 
 export const LISTEN = ["state", "cards", "lessons", "materials", "days"];
 const TOKEN_TAGE = 90;
+const ZULETZT_MS = 10 * 60_000; // so genau merkt sich der Server, wann ein Gerät zuletzt da war
 const MAX_FORTSCHRITT = 15 * 1024 * 1024;
 const MAX_KORREKTUREN = 1000;
 const MAX_INHALT = 5 * 1024 * 1024;
@@ -95,7 +103,8 @@ const nameOk = (n) => typeof n === "string" && /^[\p{L}\p{N}._ -]{2,40}$/u.test(
 const passwortOk = (p) => typeof p === "string" && p.length >= 8 && p.length <= 200;
 // Moodle-Bereich in der App: Admins immer, alle anderen nur, wenn ein Admin sie freigeschaltet hat
 const darfMoodle = (k) => k.rolle === "admin" || !!k.moodle;
-const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, moodle: darfMoodle(k), erstellt: k.erstellt });
+const istSuper = (k) => k.rolle === "admin" && k.super === true;
+const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, ...(istSuper(k) ? { super: true } : {}), moodle: darfMoodle(k), erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
 const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "optionBilder", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg", "zusatz"];
@@ -195,7 +204,7 @@ function einstellungenMischen(ziel, quelle) {
   return out;
 }
 
-export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {}, freunde: freundeCfg = {}, version = "", holenUpdate }) => {
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {}, freunde: freundeCfg = {}, version = "", holenUpdate, uhr }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
   fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
@@ -221,13 +230,23 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   const sichereTokens = () => atomar(datei("tokens.json"), JSON.stringify(tokens));
   const sichereBank = () => atomar(datei("aufgaben.json"), JSON.stringify(bank));
 
-  const kontoAnlegen = ({ name, passwort, rolle = "lernen" }) => {
+  // Gibt es keinen Super-Admin, werden es alle jetzigen Admins (einmalig nach dem Update, danach bleibt immer einer)
+  const superSichern = () => {
+    if (konten.some(istSuper)) return;
+    const l = konten.filter((k) => k.rolle === "admin");
+    if (!l.length) return;
+    for (const k of l) k.super = true;
+    sichereKonten();
+    console.log(`Lernen: Super-Admin ${l.length === 1 ? "ist" : "sind"} jetzt ${l.map((k) => `„${k.name}“`).join(", ")}`);
+  };
+
+  const kontoAnlegen = ({ name, passwort, rolle = "lernen", super: alsSuper = false }) => {
     if (!nameOk(name)) throw fehler(400, "Name: 2 bis 40 Zeichen, Buchstaben, Ziffern, Punkt, Strich, Leerzeichen");
     if (!passwortOk(passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
     if (!["admin", "lernen"].includes(rolle)) throw fehler(400, "Rolle muss admin oder lernen sein");
     if (konten.some((k) => k.name.toLowerCase() === name.trim().toLowerCase())) throw fehler(409, "Den Namen gibt es schon");
     const salt = crypto.randomBytes(16).toString("hex");
-    const k = { id: neueId("k"), name: name.trim(), rolle, salt, hash: hashe(passwort, salt), erstellt: new Date().toISOString() };
+    const k = { id: neueId("k"), name: name.trim(), rolle, ...(rolle === "admin" && alsSuper === true ? { super: true } : {}), salt, hash: hashe(passwort, salt), erstellt: new Date().toISOString() };
     konten.push(k);
     sichereKonten();
     return k;
@@ -237,6 +256,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     kontoAnlegen({ name: adminName, passwort: adminPasswort, rolle: "admin" });
     console.log(`Lernen: Admin-Konto „${adminName}“ angelegt`);
   }
+  superSichern();
 
   // Abgelaufene Tokens beim Start entfernen
   const jetzt0 = Date.now();
@@ -250,7 +270,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
 
-  const anmelden = ({ name, passwort } = {}, ip) => {
+  const anmelden = ({ name, passwort } = {}, ip, ua) => {
     const jetzt = Date.now();
     const f = (fehlversuche.get(ip) || []).filter((t) => jetzt - t < 15 * 60_000);
     if (f.length >= FEHLVERSUCHE) throw fehler(429, "Zu viele Fehlversuche. Warte 15 Minuten.");
@@ -260,12 +280,13 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       throw fehler(401, "Name oder Passwort falsch");
     }
     fehlversuche.delete(ip);
-    return tokenFuer(k, TOKEN_TAGE);
+    return tokenFuer(k, TOKEN_TAGE, ua);
   };
 
-  const tokenFuer = (k, tage) => {
+  const tokenFuer = (k, tage, ua) => {
     const token = crypto.randomBytes(32).toString("base64url");
-    tokens[sha(token)] = { konto: k.id, bis: Date.now() + tage * 86400_000 };
+    const jetzt = new Date();
+    tokens[sha(token)] = { konto: k.id, bis: jetzt.getTime() + tage * 86400_000, seit: jetzt.toISOString(), ...(ua ? { zuletzt: jetzt.toISOString(), geraet: { name: geraetAus(ua) } } : {}) };
     sichereTokens();
     return { token, konto: oeffentlich(k) };
   };
@@ -287,6 +308,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       k.rolle = "admin";
       sichereKonten();
     }
+    superSichern(); // der allererste Admin
     return tokenFuer(k, tage);
   };
   const zitadel = zitadelCfg ? erstelleZitadel(zitadelCfg, { zitadelKonto, ...(holen ? { holen } : {}) }) : null;
@@ -295,8 +317,26 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     const t = (req.headers.authorization || "").replace(/^Bearer /, "");
     const e = t && tokens[sha(t)];
     if (!e || e.bis < Date.now()) return null;
-    return konten.find((k) => k.id === e.konto) || null;
+    const k = konten.find((x) => x.id === e.konto) || null;
+    // Für die Geräteliste: Gerät und letzter Zugriff. Geschrieben wird höchstens alle zehn Minuten.
+    if (k && !(Date.now() - new Date(e.zuletzt || 0).getTime() < ZULETZT_MS)) {
+      e.zuletzt = new Date().toISOString();
+      if (!e.geraet) e.geraet = { name: geraetAus(req.headers["user-agent"]) };
+      sichereTokens();
+    }
+    return k;
   };
+  // Die App schickt beim Start Gerät, Version und Art mit (/ich?geraet=…&app=…&art=…)
+  const geraetMerken = (req, q) => {
+    const e = tokens[sha((req.headers.authorization || "").replace(/^Bearer /, ""))];
+    const neu = { ...e.geraet, ...geraetAngaben(q) };
+    if (JSON.stringify(neu) === JSON.stringify(e.geraet)) return;
+    e.geraet = neu;
+    sichereTokens();
+  };
+  const anmeldungen = (id) => Object.values(tokens).filter((t) => t.konto === id && t.bis > Date.now())
+    .map((t) => ({ name: "Noch nicht wieder gesehen", ...t.geraet, seit: t.seit || null, zuletzt: t.zuletzt || null }))
+    .sort((a, b) => String(b.zuletzt || "").localeCompare(String(a.zuletzt || "")));
 
   // ---- Aufgaben ----
   // Sterne: Durchschnitt und Anzahl an jeder Aufgabe, eigene Sterne getrennt
@@ -327,7 +367,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       const c = (kalibrierung[e.aufgabe] = kalibrierung[e.aufgabe] || { d: start >= 300 && start <= 2500 ? start : 1000, n: 0, zeiten: [] });
       const k = c.n < 10 ? 32 : c.n < 30 ? 16 : 4;
       const erwartet = 1 / (1 + 10 ** ((c.d - elo) / 400));
+      const alt = c.d;
       c.d = Math.round((c.d - k * (q - erwartet)) * 10) / 10;
+      nutzung.gewichtet(e.aufgabe, c.d - alt);
       c.n++;
       if (q >= 0.6 && sek > 0 && sek <= 900) c.zeiten = [...c.zeiten, Math.round(sek)].slice(-31);
       n++;
@@ -443,6 +485,18 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   });
   mitteilungen.start();
 
+  // ---- Nutzer und Nutzung, nur für Super-Admins ----
+  const nutzung = erstelleNutzung({
+    dir,
+    konten: () => konten,
+    lernstand: (id) => fortschritt(id),
+    aufgaben: () => bank.aufgaben,
+    sterne: (id) => Object.values(bewertungen).map((b) => b[id]).filter(Boolean),
+    anmeldungen,
+    mitteilungen: (id) => mitteilungen.geraeteVon(id).map(({ name, zuletzt }) => ({ name, zuletzt })),
+    ...(uhr ? { uhr } : {}),
+  });
+
   // ---- Web-App aus den GitHub-Releases aktualisieren ----
   const appUpdate = erstelleAppUpdate({ datei: datei("app.html"), serverVersion: version, ...(holenUpdate ? { holen: holenUpdate } : {}) });
 
@@ -477,7 +531,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       if (ids.has(x.id) || namen.has(n)) throw fehler(400, `Konto „${x.name}“ steht doppelt in der Sicherung`);
       ids.add(x.id); namen.add(n);
       // Ohne Hash: Teil-Sicherung aus einer älteren Server-Version (dort lassen sich Passwörter nicht auslesen)
-      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.moodle === true ? { moodle: true } : {}), ...(typeof x.zitadel === "string" && /^[0-9A-Za-z_-]{1,64}$/.test(x.zitadel) ? { zitadel: x.zitadel } : {}), ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
+      return { id: x.id, name: x.name.trim(), rolle: x.rolle, ...(x.rolle === "admin" && x.super === true ? { super: true } : {}), ...(x.moodle === true ? { moodle: true } : {}), ...(typeof x.zitadel === "string" && /^[0-9A-Za-z_-]{1,64}$/.test(x.zitadel) ? { zitadel: x.zitadel } : {}), ...(x.hash ? { salt: x.salt, hash: x.hash } : {}), erstellt: String(x.erstellt || new Date().toISOString()) };
     });
 
     const roh = s.aufgaben && typeof s.aufgaben === "object" ? s.aufgaben : {};
@@ -669,6 +723,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
 
   // ---- HTTP ----
   const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
+  const superAdmin = (k) => { if (!istSuper(k)) throw fehler(403, "Nur für Super-Admins"); };
 
   const behandle = async (req, res, url, p, { json, lesen, ip }) => {
     if (zitadel && (await zitadel.behandle(req, res, url, p, { json, lesen }))) return true;
@@ -701,7 +756,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     const r = p.slice(2);
     const m = req.method;
 
-    if (r[0] === "anmelden" && m === "POST") return json(res, 200, anmelden((await lesen(req)) || {}, ip)), true;
+    if (r[0] === "anmelden" && m === "POST") return json(res, 200, anmelden((await lesen(req)) || {}, ip, req.headers["user-agent"])), true;
 
     const k = kontoAus(req);
     if (!k) return json(res, 401, { error: "Bitte anmelden" }), true;
@@ -714,7 +769,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       sichereTokens();
       return json(res, 200, { ok: true }), true;
     }
-    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true }), true;
+    if (r[0] === "ich" && m === "GET") geraetMerken(req, url.searchParams);
+    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true, superAdmin: true }), true;
     if (r[0] === "passwort" && m === "POST") {
       const b = (await lesen(req)) || {};
       // Wer über Zitadel kam und noch kein Passwort hat, setzt eins ohne altes (z. B. für die PC-App)
@@ -779,22 +835,40 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       return json(res, 202, pool.lexikonAendern((await lesen(req)) || {}, k)), true;
     }
 
+    // Alle Nutzer mit Statistik und Geräten; Auswertung der ganzen App ohne Personenbezug (?zeitraum=heute|woche|monat)
+    if ((r[0] === "nutzer" || r[0] === "nutzung") && r.length === 1 && m === "GET") {
+      superAdmin(k);
+      return json(res, 200, r[0] === "nutzer" ? { nutzer: nutzung.nutzer() } : nutzung.auswertung(url.searchParams.get("zeitraum") || "heute")), true;
+    }
+
     if (r[0] === "konten") {
       admin(k);
       if (r.length === 1 && m === "GET") return json(res, 200, konten.map(oeffentlich)), true;
-      if (r.length === 1 && m === "POST") return json(res, 201, oeffentlich(kontoAnlegen((await lesen(req)) || {}))), true;
+      if (r.length === 1 && m === "POST") {
+        const b = (await lesen(req)) || {};
+        if (b.super) superAdmin(k);
+        return json(res, 201, oeffentlich(kontoAnlegen(b))), true;
+      }
       const z = konten.find((x) => x.id === r[1]);
       if (!z) throw fehler(404, "Konto nicht gefunden");
+      // Sonst käme ein Admin mit einem neuen Passwort an das Konto eines Super-Admins
+      if (istSuper(z)) superAdmin(k);
       if (r.length === 2 && m === "PUT") {
         const b = (await lesen(req)) || {};
+        if (b.super !== undefined) superAdmin(k);
+        const rolleNeu = b.rolle === undefined ? z.rolle : b.rolle;
+        const superNeu = rolleNeu === "admin" && (b.super === undefined ? istSuper(z) : b.super === true);
+        if (b.super === true && rolleNeu !== "admin") throw fehler(400, "Super-Admin geht nur zusammen mit der Rolle Admin");
         if (b.rolle !== undefined) {
           if (!["admin", "lernen"].includes(b.rolle)) throw fehler(400, "Rolle muss admin oder lernen sein");
           if (z.rolle === "admin" && b.rolle !== "admin" && konten.filter((x) => x.rolle === "admin").length < 2) throw fehler(409, "Der letzte Admin bleibt Admin");
-          z.rolle = b.rolle;
         }
+        if (istSuper(z) && !superNeu && konten.filter(istSuper).length < 2) throw fehler(409, "Der letzte Super-Admin bleibt Super-Admin");
+        if (b.passwort !== undefined && !passwortOk(b.passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
+        z.rolle = rolleNeu;
+        if (superNeu) z.super = true; else delete z.super;
         if (b.moodle !== undefined) { if (b.moodle) z.moodle = true; else delete z.moodle; if (!darfMoodle(z)) moodle.trennen(z.id); }
         if (b.passwort !== undefined) {
-          if (!passwortOk(b.passwort)) throw fehler(400, "Passwort: mindestens 8 Zeichen");
           z.salt = crypto.randomBytes(16).toString("hex");
           z.hash = hashe(b.passwort, z.salt);
           for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id && z.id !== k.id) delete tokens[h];
@@ -835,8 +909,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       }
     }
 
+    // Sicherungen enthalten alle Lernstände und Passwort-Hashes
     if (r[0] === "sicherung" && r.length === 1) {
-      admin(k);
+      superAdmin(k);
       if (m === "GET") return json(res, 200, sicherungErstellen(k)), true;
       if (m === "POST") {
         const b = (await lesen(req, MAX_SICHERUNG)) || {};
@@ -844,13 +919,14 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       }
     }
     if (r[0] === "sicherung" && r[1] === "pruefen" && r.length === 2 && m === "POST") {
-      admin(k);
+      superAdmin(k);
       const b = (await lesen(req, MAX_SICHERUNG)) || {};
       return json(res, 200, sicherungPruefen(b.sicherung, b.zuordnung, { inhalteUebernehmen: !!b.inhalte })), true;
     }
 
+    // Eine eigene Fassung der App läuft bei allen, auch bei Super-Admins, und käme so an deren Zugang
     if (r[0] === "app" && r.length === 1 && m === "PUT") {
-      admin(k);
+      superAdmin(k);
       const b = (await lesen(req)) || {};
       if (typeof b.html !== "string" || !/^\s*<!doctype html/i.test(b.html)) throw fehler(400, "html fehlt");
       atomar(datei("app.html"), b.html);
@@ -874,7 +950,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
 
   // Für /health: ist die Web-App (app.html) schon hochgeladen?
   const status = () => ({ pfad: "/lernen", app: fs.existsSync(datei("app.html")), mitteilungen: mitteilungen.an });
-  const stop = () => { mitteilungen.stop(); freunde.stop(); };
+  const stop = () => { mitteilungen.stop(); freunde.stop(); nutzung.stop(); };
 
   return { behandle, kontoAnlegen, status, stop, mitteilungen };
 };
