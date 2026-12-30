@@ -15,11 +15,14 @@ export const PRO_TAG = 2;
 
 const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
 
-// Einstellungen der Person: { aus: [ids], zeiten: { id: "HH:MM" } }
+// Einstellungen der Person: { aus: [ids], an: [ids], zeiten: { id: "HH:MM" } }
+// an gilt nur für Inhalte mit vorgabeAus: Die kommen erst, wenn man sie einschaltet.
 export const einstellungen = (settings) => {
   const m = obj(obj(settings).mitteilungen);
-  return { aus: Array.isArray(m.aus) ? m.aus.filter((x) => typeof x === "string") : [], zeiten: obj(m.zeiten) };
+  const liste = (l) => (Array.isArray(l) ? l.filter((x) => typeof x === "string") : []);
+  return { aus: liste(m.aus), an: liste(m.an), zeiten: obj(m.zeiten) };
 };
+export const eingeschaltet = (e, eig) => (e.vorgabeAus ? eig.an.includes(e.id) : !eig.aus.includes(e.id));
 export const uhrzeit = (e, eig) => (e.zeitWaehlbar && zeitOk(eig.zeiten[e.id]) ? eig.zeiten[e.id] : e.zeit);
 
 // Text wählen: reihum nach Tag, nur Texte, deren Platzhalter alle einen Wert haben (sonst sähe es kaputt aus)
@@ -40,18 +43,18 @@ export const textFuer = (e, f, { antje = false } = {}) => {
 
 // gesendet: [{ inhalt, datum, auto, wichtig }] dieser Person (alle Tage, index.js kürzt)
 // Liefert [{ inhalt, titel, text, ziel, ablauf, datum, auto, wichtig }]
-export const faellige = ({ jetzt, zeitzone, inhalte, lernstand, aufgaben, name, gesendet = [] }) => {
+export const faellige = ({ jetzt, zeitzone, inhalte, lernstand, aufgaben, name, zusatz, gesendet = [] }) => {
   const { datum, minute } = ortszeit(jetzt, zeitzone);
   if (inRuhe(minute)) return [];
   const settings = obj(lernstand && lernstand.settings);
   const eig = einstellungen(settings);
-  const f = fakten({ jetzt, zeitzone, lernstand, aufgaben, name });
+  const f = fakten({ jetzt, zeitzone, lernstand, aufgaben, name, zusatz: zusatz ? zusatz(datum) : {} });
   const heute = gesendet.filter((g) => g.datum === datum);
   let auto = heute.filter((g) => g.auto && !g.wichtig).length;
   const out = [];
   for (const roh of inhalte) {
     const e = mitVorgaben(roh);
-    if (e.ereignis || eig.aus.includes(e.id)) continue;
+    if (e.ereignis || !eingeschaltet(e, eig)) continue;
     const start = minuteAus(uhrzeit(e, eig));
     const vorbei = minute - start;
     if (vorbei < 0 || vorbei > FENSTER) continue;
@@ -73,7 +76,7 @@ export const ereignis = ({ jetzt, zeitzone, inhalt, lernstand, aufgaben, name, w
   const e = mitVorgaben(inhalt);
   const { datum, minute } = ortszeit(jetzt, zeitzone);
   const settings = obj(lernstand && lernstand.settings);
-  if (!immer && (inRuhe(minute) || einstellungen(settings).aus.includes(e.id))) return null;
+  if (!immer && (inRuhe(minute) || !eingeschaltet(e, einstellungen(settings)))) return null;
   const f = { ...fakten({ jetzt, zeitzone, lernstand, aufgaben, name }), ...werte };
   if (!passt(e.wenn, f)) return null;
   const t = textFuer(e, f, { antje: !!settings.antje });

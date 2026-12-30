@@ -91,7 +91,7 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 |---|---|
 | `POST /api/lernen/anmelden` | `{ name, passwort }` → `{ token, konto }` |
 | `GET /api/lernen/ich`, `POST /api/lernen/abmelden`, `POST /api/lernen/passwort` | eigenes Konto |
-| `GET /api/lernen/stand` | Zähler für Aufgaben und eigenen Lernstand (zum Abfragen auf Änderungen) |
+| `GET /api/lernen/stand` | Zähler für Aufgaben und eigenen Lernstand (zum Abfragen auf Änderungen), `spiele`: offene Spiele, Einladungen und Freundschaftsanfragen |
 | `GET /api/lernen/aufgaben` | alle Aufgaben mit Version und Sternen, Korrektur-Log, eigene Sterne |
 | `POST /api/lernen/aufgaben/:id/bewertung` | `{ sterne: 1..5 }`, `0` nimmt die eigene Bewertung zurück |
 | `POST /api/lernen/aufgaben/import` | `{ aufgaben: [...], verbergen: [ids], zeigen: [ids] }` Admin: Datei als ein Paket in den Pool legen. Mit der Freigabe werden die Aufgaben unter `verbergen` für alle verborgen und die unter `zeigen` wieder sichtbar (beides optional) |
@@ -117,6 +117,29 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `POST /api/lernen/sicherung/pruefen` | Admin: Vorab-Check `{ sicherung, zuordnung?, inhalte? }` → Konten der Sicherung mit Vorschlag (gleicher Name → dieses Konto, sonst `"neu"`), Konten hier und was passieren würde. Schreibt nichts |
 | `POST /api/lernen/sicherung` | Admin: Sicherung **zusammenführen** `{ sicherung, zuordnung: { <konto-id der Sicherung>: "<konto-id hier>" \| "neu" \| { passwort } \| "aus" }, inhalte }`. Konten, Passwörter und Anmeldungen hier bleiben; neue Konten behalten ihr Passwort oder bekommen mit `{ passwort }` ein Start-Passwort. Eine Teil-Sicherung von einem älteren Server (Konten ohne Hash) braucht für jedes neue Konto ein Start-Passwort. Aufgaben: neue kommen dazu, vorhandene nur bei höherer Version. Lernstand: je Aufgabe gilt die zuletzt geübte Fassung, Tageszähler das Maximum, eigene Karten kommen dazu. Moodle-Links und Lexikon nur, wenn hier noch keine sind oder `inhalte: true`. Der alte Stand bleibt in `DATA_DIR/lernen/vor-import/<zeit>/`. Bis 200 MB, ein Reverse-Proxy davor braucht ein passendes Limit (nginx `client_max_body_size`) |
 
+### Freunde, Scoreboard und Spiele
+
+Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgaben, bei Spielen gegeneinander bekommen alle dieselben. Tag und Woche gelten für alle in `Europe/Berlin`.
+
+- `DATA_DIR/lernen/freunde.json`: Freundschaften, Anfragen, Zustimmungen (`global`, `suchbar`, `zeigen`) und gewonnene Spiele. Steht in der Sicherung.
+- `DATA_DIR/lernen/spiele.json`: laufende Spiele, K.-o.-Runden und die Tages-Challenge. Beendete Spiele verschwinden nach 14 Tagen. Nicht in der Sicherung. Das Live-Quiz liegt nur im Speicher.
+- Freunde sehen Name, Outfit, Serie, Wochenpunkte, Tagesziel und Spielergebnisse. Sonst verlässt nichts aus dem Lernstand das Konto.
+
+| Weg | Zweck |
+|---|---|
+| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen }` |
+| `GET …/freunde/suche?q=` | Namen ab drei Buchstaben, höchstens 10 Treffer, nur wer gefunden werden will |
+| `POST …/freunde/anfragen` | `{ konto }`. Hat die Person schon gefragt, sind beide gleich befreundet |
+| `POST/DELETE …/freunde/anfragen/:konto` | `{ annehmen }` beantworten, eigene zurückziehen |
+| `DELETE …/freunde/:konto` | Freundschaft beenden, ohne Mitteilung |
+| `PUT …/freunde/einstellungen` | `{ global?, suchbar?, zeigen? }` |
+| `GET …/freunde/scoreboard?art=freunde\|global` | Punkte seit Montag, Serie, gewonnene Spiele |
+| `GET/POST …/challenge`, `POST …/challenge/wort` | Tages-Challenge und Wort des Tages, je ein Versuch |
+| `GET/POST …/spiele` | eigene Spiele, Freunde herausfordern `{ art, gegner: [ids] }` |
+| `POST …/spiele/:id/start`, `/thema`, `/antworten`, `/ablehnen` | Fragen holen, Thema wählen (Blitzduell), Antworten abgeben |
+| `POST …/turniere`, `…/turniere/:id/annehmen`, `/ablehnen`, `/starten` | K.-o.-Runde für 2 bis 8 Personen |
+| `POST …/live`, `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/verlassen` | Live-Quiz mit fünfstelligem Code |
+
 ### Mitteilungen (Push)
 
 Der Server schickt Erinnerungen an Handy und Browser, zum Beispiel „Zeit für deine Runde“ oder „Deine Serie wackelt“. Jede Person schaltet sie in der App unter Profil → Meine Einstellungen → Mitteilungen ein und wählt, welche sie will. Code: `src/mitteilungen/`. Geht über Web Push: iPhone und iPad ab iOS 16.4 nur mit der App vom Home-Bildschirm, Android und PC im Browser.
@@ -131,7 +154,8 @@ Fehlt beides, bleiben die Mitteilungen aus, der Server läuft normal und die App
 - Gesendet wird in der Zeitzone der Person, höchstens einmal am Tag je Mitteilung, höchstens 2 am Tag (wichtige zählen nicht mit), nie von 22 bis 7 Uhr und nach dem Prüfungstag nicht mehr.
 - Nur an Apple, Google, Mozilla und Microsoft (`*.push.apple.com`, `fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.notify.windows.com`), höchstens 10 Geräte je Konto. Antwortet ein Dienst mit 404 oder 410, ist das Gerät weg. Bei 429, 5xx oder ohne Netz kommt nach 1, 5 und 15 Minuten ein neuer Versuch, solange die Mitteilung noch gilt.
 - Geräte und gesendete Mitteilungen stehen in `DATA_DIR/lernen/mitteilungen.json` (40 Tage), nicht in der Sicherung. Abmelden, Konto löschen und ein neues Passwort vom Admin entfernen die Geräte.
-- Was die Person ausgeschaltet hat und eigene Uhrzeiten stehen im Lernstand unter `settings.mitteilungen` (`{ aus: [ids], zeiten: { lernzeit: "18:30" } }`).
+- Was die Person ausgeschaltet hat und eigene Uhrzeiten stehen im Lernstand unter `settings.mitteilungen` (`{ aus: [ids], an: [ids], zeiten: { lernzeit: "18:30" } }`; `an` nur für Mitteilungen, die ohne Zutun aus sind).
+- Mitteilungen zu Ereignissen (Spiele, Anfragen) kommen sofort, höchstens sechs je Art in 24 Stunden, nie in der Ruhezeit.
 
 | Weg | Zweck |
 |---|---|

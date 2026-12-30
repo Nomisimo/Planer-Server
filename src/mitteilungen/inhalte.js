@@ -13,6 +13,7 @@
 //   gueltigMinuten  danach nicht mehr zustellen (Vorgabe 120)
 //   wichtig       zählt nicht zum Tageslimit
 //   nachPruefung  kommt auch nach dem Prüfungstag
+//   vorgabeAus    true: kommt erst, wenn man den Schalter einschaltet
 //   schalter      false: kein Schalter in den Einstellungen (nur für interne Inhalte wie den Test)
 export const INHALTE = [
   {
@@ -60,6 +61,66 @@ export const INHALTE = [
     antje: [{ titel: "Noch {tageBisPruefung|Tag|Tage}", text: "Wir schaffen das. Schau mal, was noch wackelt." }],
     ziel: "lernfelder",
     gueltigMinuten: 240,
+  },
+  {
+    id: "freunde-gelernt",
+    titel: "Freunde haben gelernt",
+    info: "Einmal am Tag, nur Freunde, die das erlauben",
+    zeit: "18:00",
+    zeitWaehlbar: true,
+    vorgabeAus: true,
+    wenn: { freundeGelernt: { ab: 1 } },
+    texte: [
+      { titel: "Heute schon gelernt", text: "{freundeNamen}. Und du?" },
+      { titel: "Deine Freunde sind fleißig", text: "Schon gelernt: {freundeNamen}." },
+    ],
+    ziel: "freunde",
+    gueltigMinuten: 180,
+  },
+  {
+    id: "ko-frist",
+    titel: "K.-o.-Runde endet bald",
+    info: "Abends, wenn du in einer K.-o.-Runde noch spielen musst",
+    zeit: "19:00",
+    wenn: { koOffen: { ab: 1 } },
+    texte: [{ titel: "Dein K.-o.-Duell wartet", text: "Spiel gegen {gegner}, bevor die Zeit um ist. Sonst bist du raus." }],
+    ziel: "spiele",
+    gueltigMinuten: 120,
+    wichtig: true,
+    nachPruefung: true,
+  },
+  {
+    id: "spiel-dran",
+    titel: "Du bist dran",
+    info: "Wenn jemand im Spiel auf dich wartet",
+    ereignis: true,
+    wenn: {},
+    texte: [{ titel: "Du bist dran", text: "{spielname} mit {gegner} wartet auf dich." }],
+    ziel: "spiele",
+    gueltigMinuten: 720,
+    nachPruefung: true,
+  },
+  {
+    id: "spiel-neu",
+    titel: "Neue Herausforderung",
+    info: "Wenn Freunde dich zu einem Spiel einladen",
+    ereignis: true,
+    wenn: {},
+    texte: [{ titel: "{gegner} fordert dich heraus", text: "{spielname} wartet auf dich." }],
+    ziel: "spiele",
+    gueltigMinuten: 720,
+    nachPruefung: true,
+  },
+  {
+    id: "freund-anfrage",
+    titel: "Freundschaftsanfragen",
+    info: "Wenn dich jemand als Freund hinzufügen will",
+    ereignis: true,
+    wenn: {},
+    texte: [{ titel: "Neue Freundschaftsanfrage", text: "{gegner} möchte mit dir befreundet sein." }],
+    ziel: "freunde",
+    gueltigMinuten: 1440,
+    nachPruefung: true,
   },
   {
     id: "test",

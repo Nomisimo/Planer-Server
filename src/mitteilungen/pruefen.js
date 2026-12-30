@@ -4,12 +4,12 @@ import { WERTE } from "./fakten.js";
 
 // Seiten der App, die beim Antippen aufgehen dürfen (Hash hinter /lernen#)
 export const ZIELE = [
-  "heute", "lernen", "ueben", "klausur", "profil", "themen", "lernfelder", "lexikon", "rechenwege", "statistik", "sammelheft",
+  "heute", "lernen", "ueben", "klausur", "profil", "themen", "lernfelder", "lexikon", "rechenwege", "statistik", "sammelheft", "freunde", "spiele", "scoreboard",
   "einstellungen/lernplan", "einstellungen/antje", "einstellungen/mitteilungen",
 ];
 export const ID = /^[a-z0-9-]{1,32}$/;
 const ZEIT = /^([01]\d|2[0-3]):[0-5]\d$/;
-const FELDER = ["id", "titel", "info", "zeit", "ereignis", "zeitWaehlbar", "wenn", "texte", "antje", "ziel", "gueltigMinuten", "wichtig", "nachPruefung", "schalter"];
+const FELDER = ["id", "titel", "info", "zeit", "ereignis", "zeitWaehlbar", "wenn", "texte", "antje", "ziel", "gueltigMinuten", "wichtig", "nachPruefung", "schalter", "vorgabeAus"];
 // Ruhezeit: keine automatischen Mitteilungen von 22 bis 7 Uhr
 export const RUHE = { von: 22 * 60, bis: 7 * 60 };
 export const inRuhe = (minute) => minute >= RUHE.von || minute < RUHE.bis;
@@ -55,7 +55,7 @@ export const pruefeInhalt = (e) => {
   }
   if (e.ziel !== undefined && !ZIELE.includes(e.ziel)) f.push(`${wo}: ziel ${e.ziel} ist keine Seite der App`);
   if (e.gueltigMinuten !== undefined && !(Number.isInteger(e.gueltigMinuten) && e.gueltigMinuten >= 5 && e.gueltigMinuten <= 1440)) f.push(`${wo}: gueltigMinuten 5 bis 1440`);
-  for (const k of ["zeitWaehlbar", "ereignis", "wichtig", "nachPruefung", "schalter"]) if (e[k] !== undefined && typeof e[k] !== "boolean") f.push(`${wo}: ${k} ist true oder false`);
+  for (const k of ["zeitWaehlbar", "ereignis", "wichtig", "nachPruefung", "schalter", "vorgabeAus"]) if (e[k] !== undefined && typeof e[k] !== "boolean") f.push(`${wo}: ${k} ist true oder false`);
   return f;
 };
 
@@ -71,4 +71,4 @@ export const pruefeInhalte = (liste) => {
 };
 
 // Vorgaben für alles, was ein Eintrag weglassen darf
-export const mitVorgaben = (e) => ({ ziel: "heute", gueltigMinuten: 120, zeitWaehlbar: false, wichtig: false, nachPruefung: false, schalter: true, ereignis: false, info: "", ...e });
+export const mitVorgaben = (e) => ({ ziel: "heute", gueltigMinuten: 120, zeitWaehlbar: false, wichtig: false, nachPruefung: false, schalter: true, vorgabeAus: false, ereignis: false, info: "", ...e });

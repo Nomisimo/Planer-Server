@@ -24,6 +24,7 @@ import { erstelleWebpush, sauberesZiel } from "./kanaele/webpush.js";
 
 const MAX_GERAETE = 10;
 const LOG_TAGE = 40;
+const MAX_EREIGNIS = 6; // je Inhalt und Person in 24 Stunden
 const NOCHMAL = [1, 5, 15]; // Minuten bis zum nächsten Versuch
 const TEST = { anzahl: 5, minuten: 10 };
 const MAX_NUTZLAST = 3000;
@@ -42,8 +43,9 @@ export const kontaktAus = ({ oeffentlicheUrl = "", kontakt = "" } = {}) => {
 const adresseOk = (a) => { try { const u = new URL(a); return ["https:", "http:"].includes(u.protocol) && !u.username && !u.password ? u.origin : ""; } catch { return ""; } };
 
 // kanaele: zum Testen eigene Kanäle statt Web Push. uhr: () => Date. takt: false schaltet den Minutentakt ab.
+// zusatz(konto, datum) → weitere Werte für Bedingungen und Platzhalter (Freunde, Spiele)
 // lernstand(konto) → { settings, lists }, aufgaben() → Aufgaben der Bank, konto(id) → Konto oder null
-export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), konto, push = {}, kanaele, uhr = () => new Date(), takt = true }) => {
+export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), konto, zusatz = () => ({}), push = {}, kanaele, uhr = () => new Date(), takt = true }) => {
   const fehlerInhalte = pruefeInhalte(push.inhalte || INHALTE);
   if (fehlerInhalte.length) throw new Error(`Mitteilungen: Inhalte ungültig\n${fehlerInhalte.join("\n")}`);
   const inhalte = (push.inhalte || INHALTE).map(mitVorgaben);
@@ -184,7 +186,7 @@ export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), ko
         if (!zeitzone) continue;
         let liste;
         try {
-          liste = faellige({ jetzt, zeitzone, inhalte, lernstand: lernstand(kontoId), aufgaben: aufgaben(), name: k.name, gesendet: gesendet.filter((x) => x.konto === kontoId) });
+          liste = faellige({ jetzt, zeitzone, inhalte, lernstand: lernstand(kontoId), aufgaben: aufgaben(), name: k.name, zusatz: (datum) => zusatz(kontoId, datum), gesendet: gesendet.filter((x) => x.konto === kontoId) });
         } catch (e) { console.warn(`Mitteilungen: Fehler beim Planen (${e.message})`); continue; }
         if (!liste.length) continue;
         // Erst merken, dann senden: nach einem Neustart mitten im Senden kommt nichts doppelt
@@ -211,6 +213,8 @@ export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), ko
     const zeitzone = zeitzoneVon(kontoId);
     if (!e || !k || !zeitzone) return [];
     const jetzt = uhr();
+    // Höchstens ein paar Mal am Tag dieselbe Art, sonst nerven viele Spiele auf einmal
+    if (!immer && gesendet.filter((x) => x.konto === kontoId && x.inhalt === inhaltId && jetzt.getTime() - new Date(x.zeit).getTime() < 86400_000).length >= MAX_EREIGNIS) return [];
     const n = ereignis({ jetzt, zeitzone, inhalt: e, lernstand: lernstand(kontoId), aufgaben: aufgaben(), name: k.name, werte, immer });
     if (!n) return [];
     gesendet.push({ konto: kontoId, inhalt: n.inhalt, datum: n.datum, zeit: jetzt.toISOString(), auto: false });
@@ -232,7 +236,7 @@ export const erstelleMitteilungen = ({ dir, lernstand, aufgaben = () => ({}), ko
     an,
     ...(grund ? { grund } : {}),
     schluessel: oeffentlicherSchluessel,
-    inhalte: inhalte.filter((e) => e.schalter && !e.ereignis).map((e) => ({ id: e.id, titel: e.titel, info: e.info, zeit: e.zeit, zeitWaehlbar: e.zeitWaehlbar, wichtig: e.wichtig })),
+    inhalte: inhalte.filter((e) => e.schalter).map((e) => ({ id: e.id, titel: e.titel, info: e.info, ...(e.ereignis ? { ereignis: true } : { zeit: e.zeit }), ...(e.vorgabeAus ? { vorgabeAus: true } : {}), zeitWaehlbar: e.zeitWaehlbar, wichtig: e.wichtig })),
     geraete: (geraete[kontoId] || []).map(ohneZiel),
   });
 

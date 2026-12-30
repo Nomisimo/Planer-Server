@@ -60,7 +60,7 @@ const faellig = (lists, aufgaben, jetzt) => {
 };
 
 // Alle Werte für eine Person. lernstand: { settings, lists }, aufgaben: Aufgaben-Bank des Servers.
-export const fakten = ({ jetzt, zeitzone, lernstand, aufgaben = {}, name = "" }) => {
+export const fakten = ({ jetzt, zeitzone, lernstand, aufgaben = {}, name = "", zusatz = {} }) => {
   const { datum, wochentag } = ortszeit(jetzt, zeitzone);
   const settings = obj(lernstand && lernstand.settings);
   const lists = obj(lernstand && lernstand.lists);
@@ -81,12 +81,14 @@ export const fakten = ({ jetzt, zeitzone, lernstand, aufgaben = {}, name = "" })
     faellig: faellig(lists, aufgaben, jetzt),
     minuten: zahl(settings.minuten) || 20,
     name: String(name || ""),
+    // Freunde und Spiele, siehe freunde/index.js: freundeGelernt, freundeNamen, koOffen, gegner
+    ...zusatz,
   };
   return f;
 };
 
 // Bekannte Werte: für die Prüfung der Inhalte (Bedingungen und Platzhalter)
-export const WERTE = ["datum", "wochentag", "zielGeschafft", "xpHeute", "heuteGelernt", "serie", "schutz", "tageBisPruefung", "tageOhneLernen", "faellig", "minuten", "name"];
+export const WERTE = ["datum", "wochentag", "zielGeschafft", "xpHeute", "heuteGelernt", "serie", "schutz", "tageBisPruefung", "tageOhneLernen", "faellig", "minuten", "name", "freundeGelernt", "freundeNamen", "koOffen", "gegner", "spielname"];
 
 // Bedingung: alle Angaben müssen zutreffen. Fester Wert, Bereich { ab, bis } oder Auswahl { in: [...] }.
 export const passt = (wenn, f) => Object.entries(obj(wenn)).every(([k, b]) => {

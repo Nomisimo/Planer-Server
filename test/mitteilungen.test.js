@@ -311,7 +311,7 @@ test("Mitteilungen: Schnittstelle, fremde Ziele und fremde Geräte, Abmelden, Ko
     const g0 = await s.req("/api/lernen/mitteilungen", { token: tLea });
     assert.equal(g0.body.an, true);
     assert.equal(g0.body.schluessel, "OEFFENTLICH");
-    assert.deepEqual(g0.body.inhalte.map((e) => e.id), ["lernzeit", "serie-gefahr", "pruefung"]);
+    assert.deepEqual(g0.body.inhalte.map((e) => e.id), ["lernzeit", "serie-gefahr", "pruefung", "freunde-gelernt", "ko-frist", "spiel-dran", "spiel-neu", "freund-anfrage"]);
 
     const melde = (token, z = ziel(), extra = {}) => s.req("/api/lernen/mitteilungen/geraete", { token, body: { kanal: "webpush", ziel: z, name: "iPhone", zeitzone: TZ, adresse: "https://planer.example.org/lernen", ...extra } });
     assert.equal((await melde(tLea, { ...ziel(), endpoint: "https://evil.example.org/push" })).status, 400, "fremdes Ziel");
