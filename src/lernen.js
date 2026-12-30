@@ -15,6 +15,8 @@
 //   moodle-stellen.json    wo Material im Moodle-Kurs liegt, siehe moodle.js (Zwischenspeicher, nicht in Sicherungen)
 //   moodle-konten.json     Zugänge zu Moodle je Konto, siehe moodle.js (nicht in Sicherungen)
 //   mitteilungen.json      Geräte für Mitteilungen und was gesendet wurde, siehe mitteilungen/index.js (nicht in Sicherungen)
+//   freunde.json           Freundschaften, Zustimmungen und Bilanz, siehe freunde/index.js
+//   spiele.json            laufende Spiele, K.-o.-Runden und Tages-Challenge (nicht in Sicherungen)
 //   push-schluessel.json   Schlüssel für Web Push (nicht in Sicherungen)
 //   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
 //   app.html               die Web-App (GET /lernen), hochgeladen oder aus dem GitHub-Release, siehe app-update.js
@@ -37,6 +39,7 @@ import { erstellePool, wertGleich } from "./lernen-pool.js";
 import { erstelleZitadel } from "./zitadel.js";
 import { erstelleMitteilungen } from "./mitteilungen/index.js";
 import { erstelleAppUpdate } from "./app-update.js";
+import { erstelleFreunde } from "./freunde/index.js";
 
 
 const LERN_DATEIEN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "lernen-dateien");
@@ -192,7 +195,7 @@ function einstellungenMischen(ziel, quelle) {
   return out;
 }
 
-export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {}, version = "", holenUpdate }) => {
+export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", moodleUrl = "", zitadel: zitadelCfg = null, holen, mitteilungen: pushCfg = {}, freunde: freundeCfg = {}, version = "", holenUpdate }) => {
   const dir = path.join(dataDir, "lernen");
   fs.mkdirSync(path.join(dir, "fortschritt"), { recursive: true });
   fs.mkdirSync(path.join(dir, "inhalte"), { recursive: true });
@@ -414,6 +417,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     if (text.length > MAX_FORTSCHRITT) { cache.delete(id); throw fehler(413, "Speicher voll: lösche altes Material"); }
     f.rev++;
     atomar(fortschrittDatei(id), JSON.stringify(f));
+    try { freunde.gelernt(id); } catch (e) { console.warn(`Freunde: ${e.message}`); }
     return f.rev;
   };
 
@@ -423,7 +427,19 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     lernstand: (id) => fortschritt(id),
     aufgaben: () => bank.aufgaben,
     konto: (id) => konten.find((x) => x.id === id) || null,
+    zusatz: (id) => freunde.zusatz(id),
     ...pushCfg,
+  });
+
+  // ---- Freunde, Scoreboard und Spiele ----
+  const freunde = erstelleFreunde({
+    dir,
+    konten: () => konten,
+    lernstand: (id) => fortschritt(id),
+    aufgaben: () => bank.aufgaben,
+    schwierigkeit: (id) => (kalibrierung[id] && kalibrierung[id].n >= 5 ? kalibrierung[id].d : undefined),
+    melde: (inhalt, id, werte) => { mitteilungen.ausloesen(inhalt, id, { werte }).catch((e) => console.warn(`Mitteilungen: ${e.message}`)); },
+    ...freundeCfg,
   });
   mitteilungen.start();
 
@@ -443,7 +459,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     for (const name of INHALTE) { const i = lies(inhaltDatei(name), null); if (i && i.inhalt) inhalte[name] = i; }
     return {
       format: SICHERUNG_FORMAT, version: 1, erstellt: new Date().toISOString(), von: k.name,
-      konten, aufgaben: bank, bewertungen, ...pool.sichere(), kalibrierung, inhalte, fortschritt: fort,
+      konten, aufgaben: bank, bewertungen, ...pool.sichere(), kalibrierung, inhalte, fortschritt: fort, freunde: freunde.sichere(),
     };
   };
 
@@ -620,7 +636,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     const zeit = new Date().toISOString().replace(/[:.]/g, "-");
     const alt = path.join(dir, "vor-import", zeit);
     fs.mkdirSync(alt, { recursive: true });
-    for (const n of ["konten.json", "aufgaben.json", "bewertungen.json", "meldungen.json", "kalibrierung.json", "verlauf.jsonl", "pool", "inhalte", "fortschritt"]) {
+    for (const n of ["konten.json", "aufgaben.json", "bewertungen.json", "meldungen.json", "kalibrierung.json", "verlauf.jsonl", "pool", "inhalte", "fortschritt", "freunde.json"]) {
       if (fs.existsSync(datei(n))) fs.cpSync(datei(n), path.join(alt, n), { recursive: true });
     }
     konten = [...konten, ...neueKonten];
@@ -634,6 +650,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     inhaltStand = stempel();
     pool.zusammenfuehren(neu.pool, map);
     sichereKonten(); sichereBank(); sichereBewertungen();
+    freunde.zusammenfuehren(s.freunde, map);
     atomar(datei("kalibrierung.json"), JSON.stringify(kalibrierung));
     console.log(`Lernen: Sicherung von „${s.von || "?"}“ zusammengeführt durch ${k ? k.name : "?"}, alter Stand in vor-import/${zeit}`);
     return { ok: true, ...bericht, alterStand: `vor-import/${zeit}` };
@@ -708,7 +725,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       sichereKonten();
       return json(res, 200, { ok: true }), true;
     }
-    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev, inhalte: inhaltStand, moodle: darfMoodle(k), ...(k.rolle === "admin" ? { offen: pool.anzahlOffen() } : {}) }), true;
+    if (r[0] === "stand" && m === "GET") return json(res, 200, { aufgaben: bank.stand, fortschritt: fortschritt(k.id).rev, inhalte: inhaltStand, moodle: darfMoodle(k), spiele: freunde.offen(k.id), ...(k.rolle === "admin" ? { offen: pool.anzahlOffen() } : {}) }), true;
 
     if (r[0] === "aufgaben") {
       if (r.length === 1 && m === "GET") return json(res, 200, { stand: bank.stand, aufgaben: aufgabenListe(), korrekturen: bank.korrekturen.slice(-300), meineSterne: meineSterne(k) }), true;
@@ -724,6 +741,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     }
 
     if (r[0] === "mitteilungen" && (await mitteilungen.behandle(req, res, r.slice(1), k, { json, lesen }))) return true;
+
+    if (await freunde.behandle(req, res, url, r.map(decodeURIComponent), k, { json, lesen })) return true;
 
     if (r[0] === "kalibrierung" && r.length === 1 && m === "POST") return json(res, 200, kalibrieren(((await lesen(req)) || {}).antworten)), true;
 
@@ -796,6 +815,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
         fs.rmSync(fortschrittDatei(z.id), { force: true });
         moodle.trennen(z.id);
         mitteilungen.kontoEntfernen(z.id);
+        freunde.kontoEntfernen(z.id);
         sichereKonten(); sichereTokens();
         return json(res, 200, { ok: true }), true;
       }
@@ -854,7 +874,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
 
   // Für /health: ist die Web-App (app.html) schon hochgeladen?
   const status = () => ({ pfad: "/lernen", app: fs.existsSync(datei("app.html")), mitteilungen: mitteilungen.an });
-  const stop = () => mitteilungen.stop();
+  const stop = () => { mitteilungen.stop(); freunde.stop(); };
 
   return { behandle, kontoAnlegen, status, stop, mitteilungen };
 };

@@ -1,0 +1,577 @@
+// Freunde, Scoreboard, Tages-Challenge, Spiele, K.-o.-Turniere und Live-Quiz für den Prüfungsplaner.
+//
+// Ablage in <DATA_DIR>/lernen/
+//   freunde.json  { paare: [{ a, b, am }], anfragen: [{ von, an, am }], einstellungen: { konto: { global, suchbar, zeigen } }, bilanz: { konto: { spiele, siege, turniere } } }
+//   spiele.json   { spiele: { id: … }, turniere: { id: … }, tage: { "JJJJ-MM-TT": { fragen, ergebnisse, wort } } }
+//
+// Sichtbar für andere: Name, Outfit, Serie, Wochenpunkte, Tagesziel und Spielergebnisse, und das nur für Freunde.
+// Im globalen Scoreboard steht nur, wer zugestimmt hat. Prüfungsreife, Fehler und Antworten gehen an niemanden.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { ortszeit, plusTage, tageZwischen, spielstand, serie, zielGeschafft } from "../mitteilungen/fakten.js";
+import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische } from "./aufgaben.js";
+import { ARTEN, RUNDEN, FRAGEN, SEK, VERSUCHE, werten, rangliste, siegerVon, dran, waehlt, rundeWerten, duellStand, duellSieger, ersteRunde, naechsteRunde } from "./regeln.js";
+import { erstelleLive } from "./live.js";
+
+const TZ = "Europe/Berlin"; // Tag und Woche gelten für alle gleich
+const STUNDE = 3600_000;
+export const FRIST = { spiel: 72 * STUNDE, ko: 24 * STUNDE, anmeldung: 24 * STUNDE };
+const BEHALTEN = 14 * 24 * STUNDE; // beendete Spiele
+const TAGE_BEHALTEN = 60;
+const MAX = { freunde: 200, anfragen: 50, offen: 30, treffer: 10, turnier: 8 };
+const VORGABE = { global: false, suchbar: true, zeigen: false };
+
+const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
+const fehler = (status, text) => Object.assign(new Error(text), { status });
+const atomar = (file, t) => { const tmp = `${file}.${process.pid}.tmp`; fs.writeFileSync(tmp, t); fs.renameSync(tmp, file); };
+const lies = (file, leer) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return leer; } };
+const neueId = (p) => p + crypto.randomBytes(6).toString("hex");
+
+// konten() → alle Konten, lernstand(id) → { settings, lists }, aufgaben() → Bank, schwierigkeit(id) → Elo oder undefined
+// melde(inhalt, konto, werte) löst eine Mitteilung aus
+export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
+  const datei = (n) => path.join(dir, n);
+  const f0 = obj(lies(datei("freunde.json"), {}));
+  const netz = { paare: Array.isArray(f0.paare) ? f0.paare : [], anfragen: Array.isArray(f0.anfragen) ? f0.anfragen : [], einstellungen: obj(f0.einstellungen), bilanz: obj(f0.bilanz) };
+  const s0 = obj(lies(datei("spiele.json"), {}));
+  const spiele = obj(s0.spiele), turniere = obj(s0.turniere), tage = obj(s0.tage), gelerntAm = obj(s0.gelerntAm); // gelerntAm: { konto: Tag, an dem das Ziel zuletzt geschafft war }
+  const sichereNetz = () => atomar(datei("freunde.json"), JSON.stringify(netz));
+  const sichereSpiele = () => atomar(datei("spiele.json"), JSON.stringify({ spiele, turniere, tage, gelerntAm }));
+
+  const konto = (id) => konten().find((k) => k.id === id) || null;
+  const name = (id) => (konto(id) || {}).name || "Gelöschtes Konto";
+  const ms = () => uhr().getTime();
+  const inMs = (n) => new Date(ms() + n).toISOString();
+  const heute = () => ortszeit(uhr(), TZ);
+
+  // ---- Freunde ----
+  const einstellungen = (k) => ({ ...VORGABE, ...obj(netz.einstellungen[k]) });
+  const freundeVon = (k) => netz.paare.filter((p) => p.a === k || p.b === k).map((p) => (p.a === k ? p.b : p.a)).filter(konto);
+  const sindFreunde = (a, b) => netz.paare.some((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a));
+  const anfrage = (von, an) => netz.anfragen.find((x) => x.von === von && x.an === an);
+  const ohneAnfragen = (a, b) => { netz.anfragen = netz.anfragen.filter((x) => !((x.von === a && x.an === b) || (x.von === b && x.an === a))); };
+
+  const profil = (id) => {
+    const l = obj(lernstand(id));
+    const settings = obj(l.settings);
+    const { datum, wochentag } = heute();
+    const g = spielstand(settings, obj(obj(l.lists).days), datum);
+    let woche = 0;
+    for (let i = 0; i < wochentag; i++) { const x = Number(g.xpTage[plusTage(datum, -i)]); if (x > 0 && isFinite(x)) woche += Math.round(x); }
+    const b = obj(netz.bilanz[id]);
+    const outfit = settings.antje && typeof settings.outfit === "string" && /^[a-z0-9-]{1,40}$/.test(settings.outfit) && obj(settings.sammlung)[`outfit:${settings.outfit}`] ? settings.outfit : null;
+    return { id, name: name(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}) };
+  };
+
+  const suche = (k, q) => {
+    const t = String(q || "").trim().toLowerCase();
+    if (t.length < 3) throw fehler(400, "Mindestens drei Buchstaben");
+    return konten()
+      .filter((x) => x.id !== k && x.name.toLowerCase().includes(t) && (einstellungen(x.id).suchbar || sindFreunde(k, x.id)))
+      .sort((x, y) => y.name.toLowerCase().startsWith(t) - x.name.toLowerCase().startsWith(t) || x.name.localeCompare(y.name, "de"))
+      .slice(0, MAX.treffer)
+      .map((x) => ({ id: x.id, name: x.name, status: sindFreunde(k, x.id) ? "freund" : anfrage(k, x.id) ? "angefragt" : anfrage(x.id, k) ? "anfrage" : "frei" }));
+  };
+
+  const befreunden = (a, b) => {
+    ohneAnfragen(a, b);
+    if (!sindFreunde(a, b)) netz.paare.push({ a, b, am: uhr().toISOString() });
+    sichereNetz();
+  };
+  const anfragen = (k, an) => {
+    const z = typeof an === "string" ? konto(an) : null;
+    // Wer nicht gefunden werden will, sieht von außen aus wie nicht vorhanden. Eigene Anfragen darf man trotzdem beantworten.
+    if (!z || z.id === k || (!einstellungen(z.id).suchbar && !anfrage(z.id, k) && !sindFreunde(k, z.id))) throw fehler(404, "Person nicht gefunden");
+    if (sindFreunde(k, z.id)) return { ok: true, status: "freund" };
+    if (freundeVon(k).length >= MAX.freunde) throw fehler(409, `Höchstens ${MAX.freunde} Freunde`);
+    if (anfrage(z.id, k)) { befreunden(k, z.id); return { ok: true, status: "freund" }; }
+    if (!anfrage(k, z.id)) {
+      if (netz.anfragen.filter((x) => x.von === k).length >= MAX.anfragen) throw fehler(429, "Zu viele offene Anfragen");
+      netz.anfragen.push({ von: k, an: z.id, am: uhr().toISOString() });
+      sichereNetz();
+      melde("freund-anfrage", z.id, { gegner: name(k) });
+    }
+    return { ok: true, status: "angefragt" };
+  };
+  const beantworten = (k, von, ja) => {
+    if (!anfrage(von, k)) throw fehler(404, "Anfrage nicht gefunden");
+    if (ja) befreunden(k, von);
+    else { ohneAnfragen(k, von); sichereNetz(); }
+    return uebersicht(k);
+  };
+  const entfernen = (k, id) => {
+    netz.paare = netz.paare.filter((p) => !((p.a === k && p.b === id) || (p.a === id && p.b === k)));
+    ohneAnfragen(k, id);
+    sichereNetz();
+    return uebersicht(k);
+  };
+  const einstellen = (k, b) => {
+    const e = einstellungen(k);
+    for (const x of Object.keys(VORGABE)) if (typeof b[x] === "boolean") e[x] = b[x];
+    netz.einstellungen[k] = e;
+    sichereNetz();
+    return e;
+  };
+  const uebersicht = (k) => ({
+    ich: profil(k),
+    freunde: freundeVon(k).map(profil).sort((x, y) => x.name.localeCompare(y.name, "de")),
+    anfragen: {
+      rein: netz.anfragen.filter((x) => x.an === k && konto(x.von)).map((x) => ({ id: x.von, name: name(x.von) })),
+      raus: netz.anfragen.filter((x) => x.von === k && konto(x.an)).map((x) => ({ id: x.an, name: name(x.an) })),
+    },
+    einstellungen: einstellungen(k),
+  });
+  // Punkte der laufenden Woche. Freunde stehen immer zusammen, global nur mit Zustimmung.
+  const scoreboard = (k, art) => {
+    const global = art === "global";
+    const ids = global ? konten().map((x) => x.id).filter((id) => einstellungen(id).global) : [k, ...freundeVon(k)];
+    const { datum, wochentag } = heute();
+    const liste = ids.map(profil).sort((x, y) => y.woche - x.woche || y.serie - x.serie || x.name.localeCompare(y.name, "de"))
+      .map((p) => ({ name: p.name, woche: p.woche, serie: p.serie, siege: p.siege, turniere: p.turniere, ich: p.id === k, ...(p.outfit ? { outfit: p.outfit } : {}) }));
+    return { ab: plusTage(datum, 1 - wochentag), dabei: !global || einstellungen(k).global, liste };
+  };
+
+  // ---- Spiele ----
+  const zaehle = (ids, sieger, feld = "siege") => {
+    for (const id of ids) {
+      if (!konto(id)) continue;
+      const b = (netz.bilanz[id] = { spiele: 0, siege: 0, turniere: 0, ...obj(netz.bilanz[id]) });
+      if (feld === "siege") b.spiele++;
+      if (sieger.includes(id)) b[feld]++;
+    }
+    sichereNetz();
+  };
+  const beenden = (s, sieger, ids) => {
+    s.stand = "fertig"; s.sieger = sieger; s.ende = uhr().toISOString();
+    zaehle(ids, sieger);
+    if (s.turnier && turniere[s.turnier]) turnierWeiter(turniere[s.turnier]);
+  };
+  const verfallen = (s) => {
+    s.stand = "abgelaufen"; s.sieger = []; s.ende = uhr().toISOString();
+    if (s.turnier && turniere[s.turnier]) turnierWeiter(turniere[s.turnier]);
+  };
+  const abgelehnt = (s, id) => (s.abgelehnt || []).includes(id);
+
+  // Alle gespielt oder Frist vorbei? vorbei: nicht mehr warten
+  const pruefen = (s, vorbei = false) => {
+    if (s.stand !== "laeuft") return;
+    if (s.art === "blitzduell") {
+      const d = dran(s);
+      const weg = s.spieler.find((k) => abgelehnt(s, k));
+      if (!d) return beenden(s, duellSieger(s), s.spieler);
+      if (!vorbei && !weg) return;
+      // Wer nicht weiterspielt, verliert, wenn die andere Person schon gespielt hat
+      const verlierer = weg || d.konto;
+      const gegner = s.spieler.find((k) => k !== verlierer);
+      if (s.runden.some((r) => r.antworten[gegner])) return beenden(s, [gegner], s.spieler);
+      return verfallen(s);
+    }
+    const da = Object.keys(s.ergebnisse);
+    if (!vorbei && s.spieler.some((k) => !s.ergebnisse[k] && !abgelehnt(s, k))) return;
+    if (s.art === "ko") {
+      if (!da.length) return verfallen(s);
+      return beenden(s, [rangliste(s.ergebnisse)[0].konto], s.spieler);
+    }
+    if (da.length < 2) return verfallen(s);
+    beenden(s, siegerVon(s.ergebnisse), da);
+  };
+
+  const bank = () => aufgaben();
+  const anlegen = (art, von, spieler, extra = {}) => {
+    const s = { id: neueId("s"), art, von, spieler, stand: "laeuft", erstellt: uhr().toISOString(), bis: inMs(art === "ko" ? FRIST.ko : FRIST.spiel), ergebnisse: {}, gestartet: {}, ...extra };
+    if (art === "blitzduell") { s.runden = []; s.themen = duellThemen(bank(), { zufall }); if (!s.themen.length) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen"); }
+    else if (art === "rennen") s.fragen = vieleFragen(bank(), 50, { zufall });
+    else if (art === "stimmt") s.fragen = aussagen(bank(), 40, { zufall });
+    else if (art === "leiter") s.fragen = leiterFragen(bank(), { zufall, schwierigkeit });
+    else if (art === "ko") {
+      const themen = duellThemen(bank(), { n: RUNDEN, zufall });
+      s.fragen = themen.flatMap((lf) => duellFragen(bank(), lf, { n: FRAGEN, zufall }));
+    }
+    if (s.fragen && s.fragen.length < 3) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen");
+    spiele[s.id] = s;
+    return s;
+  };
+
+  const gegnerPruefen = (k, liste, max) => {
+    const ids = [...new Set(Array.isArray(liste) ? liste.filter((x) => typeof x === "string") : [])];
+    if (!ids.length) throw fehler(400, "Wähle mindestens eine Person");
+    if (ids.length + 1 > max) throw fehler(400, max === 2 ? "Das geht nur zu zweit" : `Höchstens ${max} Personen`);
+    if (ids.some((id) => !sindFreunde(k, id) || !konto(id))) throw fehler(403, "Das geht nur mit Freunden");
+    return ids;
+  };
+  const offeneVon = (k) => [...Object.values(spiele).filter((s) => s.von === k && s.stand === "laeuft" && !s.turnier), ...Object.values(turniere).filter((t) => t.von === k && t.stand !== "fertig")].length;
+  const herausfordern = (k, b) => {
+    const a = Object.hasOwn(ARTEN, String(b.art)) && b.art !== "ko" ? ARTEN[b.art] : null;
+    if (!a) throw fehler(400, "Unbekanntes Spiel");
+    const ids = gegnerPruefen(k, b.gegner, a.max);
+    if (offeneVon(k) >= MAX.offen) throw fehler(429, "Du hast schon viele offene Spiele. Spiel erst ein paar zu Ende.");
+    const s = anlegen(b.art, k, [k, ...ids]);
+    sichereSpiele();
+    for (const id of ids) melde("spiel-neu", id, { gegner: name(k), spielname: a.name });
+    return spielAnsicht(s, k);
+  };
+
+  const meins = (id, k) => {
+    const s = Object.hasOwn(spiele, id) ? spiele[id] : null;
+    if (!s || !s.spieler.includes(k)) throw fehler(404, "Spiel nicht gefunden");
+    return s;
+  };
+  const laeuft = (s) => { if (s.stand !== "laeuft") throw fehler(409, "Dieses Spiel ist schon vorbei"); };
+  // Bin ich dran? Im Blitzduell abwechselnd, sonst jede Person einmal
+  const binDran = (s, k) => {
+    if (s.stand !== "laeuft" || !s.spieler.includes(k) || abgelehnt(s, k)) return false;
+    if (s.art === "blitzduell") return (dran(s) || {}).konto === k;
+    return !s.ergebnisse[k];
+  };
+
+  const spielAnsicht = (s, k) => {
+    const d = s.art === "blitzduell" && s.stand === "laeuft" ? dran(s) : null;
+    const fertig = s.stand !== "laeuft";
+    const zeigen = fertig || !!s.ergebnisse[k]; // fremde Ergebnisse erst, wenn man selbst gespielt hat
+    const erg = (id) => {
+      if (s.art === "blitzduell") return duellStand(s, id);
+      const e = s.ergebnisse[id];
+      return e && (zeigen || id === k) ? { punkte: e.punkte, richtig: e.richtig, sek: e.sek, ...(e.versuche ? { versuche: e.versuche } : {}), ...(e.geschafft !== undefined ? { geschafft: e.geschafft } : {}) } : null;
+    };
+    return {
+      id: s.id, art: s.art, name: ARTEN[s.art].name, stand: s.stand, von: name(s.von), vonMir: s.von === k, bis: s.bis, erstellt: s.erstellt, ...(s.ende ? { ende: s.ende } : {}),
+      dran: binDran(s, k), ...(d && d.konto === k ? { tun: d.tun, ...(d.tun === "thema" ? { themen: s.themen } : {}) } : {}),
+      ...(s.turnier ? { turnier: s.turnier } : {}),
+      spieler: s.spieler.map((id) => ({ name: name(id), ich: id === k, gespielt: s.art === "blitzduell" ? s.runden.some((r) => r.antworten[id]) : !!s.ergebnisse[id], abgelehnt: abgelehnt(s, id), sieger: (s.sieger || []).includes(id), ...(erg(id) ? { ergebnis: erg(id) } : {}) })),
+      ...(s.art === "blitzduell" ? {
+        runden: s.runden.map((r, i) => ({ lf: r.lf, gewaehlt: waehlt(s, i) === k, ich: (r.antworten[k] || []).map((a) => a.ok), gegner: r.antworten[k] || fertig ? (r.antworten[s.spieler.find((x) => x !== k)] || []).map((a) => a.ok) : [] })),
+      } : {}),
+    };
+  };
+  // Punkte der Gegenseite im Blitzduell nur aus Runden, die man selbst schon gespielt hat
+  const ohneVorgriff = (a, s, k) => {
+    if (s.art !== "blitzduell" || s.stand !== "laeuft") return a;
+    const gegner = s.spieler.find((x) => x !== k);
+    const punkte = s.runden.filter((r) => r.antworten[k]).flatMap((r) => r.antworten[gegner] || []).filter((x) => x.ok).length;
+    return { ...a, spieler: a.spieler.map((p) => (p.ich ? p : { ...p, ergebnis: { punkte, richtig: punkte } })) };
+  };
+  const zeige = (s, k) => ohneVorgriff(spielAnsicht(s, k), s, k);
+
+  const themaWaehlen = (s, k, lf) => {
+    laeuft(s);
+    const d = s.art === "blitzduell" ? dran(s) : null;
+    if (!d || d.konto !== k || d.tun !== "thema") throw fehler(409, "Du bist gerade nicht dran");
+    if (!s.themen.includes(lf)) throw fehler(400, "Dieses Thema steht nicht zur Wahl");
+    const ohne = new Set(s.runden.flatMap((r) => r.fragen.map((f) => f.id)));
+    s.runden.push({ lf, fragen: duellFragen(bank(), lf, { n: FRAGEN, ohne, zufall }), antworten: {} });
+    s.themen = [];
+    s.bis = inMs(FRIST.spiel);
+    sichereSpiele();
+    return start(s, k);
+  };
+  // Fragen holen. Mehrfach möglich (App neu geladen), gewertet wird einmal.
+  const start = (s, k) => {
+    laeuft(s);
+    if (!binDran(s, k)) throw fehler(409, "Du bist gerade nicht dran");
+    if (s.art === "blitzduell") {
+      const d = dran(s);
+      if (d.tun === "thema") return { spiel: zeige(s, k), sek: SEK.blitzduell };
+      return { spiel: zeige(s, k), runde: s.runden.length, sek: SEK.blitzduell, fragen: s.runden[s.runden.length - 1].fragen };
+    }
+    if (!s.gestartet[k]) { s.gestartet[k] = uhr().toISOString(); sichereSpiele(); }
+    if (s.art === "fachwort") return { spiel: zeige(s, k), wort: s.id, versuche: VERSUCHE };
+    return { spiel: zeige(s, k), sek: SEK[s.art], fragen: s.fragen };
+  };
+  const antworten = (s, k, b) => {
+    laeuft(s);
+    if (!binDran(s, k)) throw fehler(409, "Du hast schon gespielt");
+    if (s.art === "blitzduell") {
+      if (dran(s).tun !== "antworten") throw fehler(409, "Wähle zuerst ein Thema");
+      const r = s.runden[s.runden.length - 1];
+      r.antworten[k] = rundeWerten(r.fragen, b.antworten, b.sek);
+      const d = dran(s);
+      if (d && d.tun === "thema") s.themen = duellThemen(bank(), { ohne: s.runden.map((x) => x.lf), zufall });
+      s.bis = inMs(FRIST.spiel);
+      if (d && d.konto !== k) melde("spiel-dran", d.konto, { gegner: name(k), spielname: ARTEN[s.art].name });
+    } else {
+      const e = werten(s, b);
+      if (!e) throw fehler(400, "Antworten fehlen");
+      // Die Zeit kommt aus der App, aber nie länger als seit dem Start
+      const seit = s.gestartet[k] ? (ms() - new Date(s.gestartet[k]).getTime()) / 1000 + 5 : Infinity;
+      s.ergebnisse[k] = { ...e, sek: Math.min(e.sek, Math.max(1, Math.round(seit))), am: uhr().toISOString() };
+    }
+    pruefen(s);
+    sichereSpiele();
+    return zeige(s, k);
+  };
+  const ablehnen = (s, k) => {
+    laeuft(s);
+    if (s.ergebnisse[k]) throw fehler(409, "Du hast schon gespielt");
+    s.abgelehnt = [...new Set([...(s.abgelehnt || []), k])];
+    pruefen(s);
+    sichereSpiele();
+    return { ok: true };
+  };
+
+  // ---- K.-o.-Turnier ----
+  const dabei = (t) => Object.keys(t.eingeladen).filter((id) => t.eingeladen[id] === "dabei" && konto(id));
+  const paarungen = (t) => {
+    const r = t.baum[t.baum.length - 1];
+    for (const m of r) {
+      if (m.fertig) continue;
+      const s = anlegen("ko", t.von, [m.a, m.b], { turnier: t.id });
+      m.spiel = s.id;
+      if (t.baum.length > 1) for (const [x, y] of [[m.a, m.b], [m.b, m.a]]) melde("spiel-neu", x, { gegner: name(y), spielname: "Die nächste K.-o.-Runde" });
+    }
+  };
+  const turnierStarten = (t) => {
+    const l = dabei(t);
+    if (l.length < 2) { t.stand = "fertig"; t.sieger = null; t.abgesagt = true; t.ende = uhr().toISOString(); return; }
+    t.stand = "laeuft";
+    t.baum = [ersteRunde(mische(l, zufall))];
+    paarungen(t);
+    for (const id of l) if (id !== t.von) melde("spiel-dran", id, { gegner: name(t.von), spielname: "Eine K.-o.-Runde" });
+  };
+  function turnierWeiter(t) {
+    if (t.stand !== "laeuft") return;
+    for (const m of t.baum[t.baum.length - 1]) {
+      if (m.fertig) continue;
+      const s = spiele[m.spiel];
+      if (s && s.stand === "laeuft") return;
+      m.fertig = true;
+      m.sieger = (s && s.sieger && s.sieger[0]) || null;
+    }
+    let r = t.baum[t.baum.length - 1];
+    // Runden, in denen nur Freilose übrig sind, gleich überspringen
+    while (r.length > 1 && r.every((m) => m.fertig)) { r = naechsteRunde(r); t.baum.push(r); }
+    if (r.every((m) => m.fertig)) {
+      t.stand = "fertig"; t.sieger = r[0].sieger; t.ende = uhr().toISOString();
+      if (t.sieger) zaehle([t.sieger], [t.sieger], "turniere");
+    } else paarungen(t);
+  }
+  const turnierNeu = (k, b) => {
+    const ids = gegnerPruefen(k, b.gegner, MAX.turnier);
+    if (offeneVon(k) >= MAX.offen) throw fehler(429, "Du hast schon viele offene Spiele. Spiel erst ein paar zu Ende.");
+    const t = { id: neueId("t"), von: k, stand: "anmeldung", erstellt: uhr().toISOString(), bis: inMs(FRIST.anmeldung), eingeladen: { [k]: "dabei", ...Object.fromEntries(ids.map((id) => [id, "offen"])) }, baum: [] };
+    if (vieleFragen(bank(), 9, { zufall }).length < 9) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen");
+    turniere[t.id] = t;
+    sichereSpiele();
+    for (const id of ids) melde("spiel-neu", id, { gegner: name(k), spielname: "Eine K.-o.-Runde" });
+    return turnierAnsicht(t, k);
+  };
+  const turnierAntwort = (t, k, tun) => {
+    if (t.stand !== "anmeldung") throw fehler(409, "Die Anmeldung ist vorbei");
+    if (tun === "starten") {
+      if (t.von !== k) throw fehler(403, "Nur wer eingeladen hat, startet die Runde");
+      if (dabei(t).length < 2) throw fehler(409, "Es hat noch niemand zugesagt");
+      turnierStarten(t);
+    } else {
+      if (t.von === k && tun === "ablehnen") { t.stand = "fertig"; t.sieger = null; t.abgesagt = true; t.ende = uhr().toISOString(); }
+      else {
+        t.eingeladen[k] = tun === "annehmen" ? "dabei" : "nein";
+        if (!Object.values(t.eingeladen).includes("offen")) turnierStarten(t);
+      }
+    }
+    sichereSpiele();
+    return turnierAnsicht(t, k);
+  };
+  const turnierMein = (id, k) => {
+    const t = Object.hasOwn(turniere, id) ? turniere[id] : null;
+    if (!t || !t.eingeladen[k]) throw fehler(404, "K.-o.-Runde nicht gefunden");
+    return t;
+  };
+  const turnierAnsicht = (t, k) => ({
+    id: t.id, stand: t.stand, von: name(t.von), vonMir: t.von === k, bis: t.bis, erstellt: t.erstellt, ...(t.ende ? { ende: t.ende } : {}), ...(t.abgesagt ? { abgesagt: true } : {}),
+    eingeladen: Object.entries(t.eingeladen).map(([id, st]) => ({ name: name(id), ich: id === k, status: st })), ich: t.eingeladen[k],
+    ...(t.stand === "fertig" ? { sieger: t.sieger ? name(t.sieger) : null, gewonnen: t.sieger === k } : {}),
+    baum: t.baum.map((r) => r.map((m) => {
+      const s = m.spiel && spiele[m.spiel];
+      const seite = (id) => (id ? { name: name(id), ich: id === k, sieger: !!m.fertig && m.sieger === id, ...(m.fertig && s && s.ergebnisse[id] ? { punkte: s.ergebnisse[id].punkte } : {}) } : null);
+      return { a: seite(m.a), b: seite(m.b), fertig: !!m.fertig, ...(s && binDran(s, k) ? { spiel: s.id } : {}), ...(s && s.stand === "laeuft" ? { bis: s.bis } : {}) };
+    })),
+  });
+
+  // ---- Tages-Challenge und Wort des Tages ----
+  const tagHeute = () => {
+    const { datum } = heute();
+    if (!tage[datum]) {
+      const zuletzt = new Set(Object.values(tage).flatMap((t) => (t.fragen || []).map((f) => f.id)));
+      tage[datum] = { fragen: tagesFragen(bank(), { zufall, ohne: zuletzt }), ergebnisse: {}, wort: {} };
+      sichereSpiele();
+    } else if (!tage[datum].fragen.length && !Object.keys(tage[datum].ergebnisse).length) tage[datum].fragen = tagesFragen(bank(), { zufall }); // Aufgaben kamen erst heute auf den Server
+    return [datum, tage[datum]];
+  };
+  const challenge = (k) => {
+    const [datum, t] = tagHeute();
+    const fr = freundeVon(k);
+    const liste = (erg, felder) => (erg[k] ? rangliste(Object.fromEntries([k, ...fr].filter((id) => erg[id]).map((id) => [id, erg[id]]))).map((e) => ({ name: name(e.konto), ich: e.konto === k, ...Object.fromEntries(felder.map((x) => [x, e[x]])) })) : []);
+    return {
+      tag: datum, fragen: t.fragen, teilnehmer: Object.keys(t.ergebnisse).length, freundeFertig: fr.filter((id) => t.ergebnisse[id]).length,
+      ...(t.ergebnisse[k] ? { ich: t.ergebnisse[k] } : {}), liste: liste(t.ergebnisse, ["punkte", "sek"]),
+      wort: { versuche: VERSUCHE, freundeFertig: fr.filter((id) => t.wort[id]).length, ...(t.wort[k] ? { ich: t.wort[k] } : {}), liste: liste(t.wort, ["punkte", "versuche", "geschafft", "sek"]) },
+    };
+  };
+  const nurHeute = (b, datum) => { if (b.tag && b.tag !== datum) throw fehler(409, "Der Tag ist vorbei. Heute gibt es neue Aufgaben."); };
+  const challengeAntwort = (k, b) => {
+    const [datum, t] = tagHeute();
+    nurHeute(b, datum);
+    if (t.ergebnisse[k]) throw fehler(409, "Du hast heute schon mitgemacht");
+    if (!t.fragen.length) throw fehler(409, "Heute gibt es noch keine Aufgaben");
+    const l = Array.isArray(b.antworten) ? b.antworten : [];
+    // Rechenaufgaben prüft die App (sie kennt Werte und Toleranz), Auswahlfragen der Server
+    const ok = t.fragen.map((f, i) => (f.rechnen ? l[i] === true : typeof l[i] === "string" && l[i] === f.a));
+    const n = Number(b.sek);
+    t.ergebnisse[k] = { punkte: ok.filter(Boolean).length, ok, sek: n >= 0 && isFinite(n) ? Math.min(3600, Math.round(n)) : 3600 };
+    sichereSpiele();
+    return challenge(k);
+  };
+  const wortAntwort = (k, b) => {
+    const [datum, t] = tagHeute();
+    nurHeute(b, datum);
+    if (t.wort[k]) throw fehler(409, "Du hast heute schon geraten");
+    t.wort[k] = werten({ art: "fachwort" }, b);
+    sichereSpiele();
+    return challenge(k);
+  };
+
+  // ---- Aufräumen: Fristen, alte Spiele ----
+  const aufraeumen = () => {
+    let geaendert = false;
+    for (const s of Object.values(spiele)) {
+      if (s.stand === "laeuft" && new Date(s.bis).getTime() <= ms()) { pruefen(s, true); geaendert = true; }
+      const t = s.turnier && turniere[s.turnier];
+      if (s.stand !== "laeuft" && !(t && t.stand === "laeuft") && ms() - new Date(s.ende || s.bis).getTime() > BEHALTEN) { delete spiele[s.id]; geaendert = true; }
+    }
+    for (const t of Object.values(turniere)) {
+      if (t.stand === "anmeldung" && new Date(t.bis).getTime() <= ms()) { turnierStarten(t); geaendert = true; }
+      if (t.stand === "fertig" && ms() - new Date(t.ende || t.bis).getTime() > BEHALTEN) { delete turniere[t.id]; geaendert = true; }
+    }
+    const { datum } = heute();
+    for (const d of Object.keys(tage)) if (tageZwischen(d, datum) > TAGE_BEHALTEN) { delete tage[d]; geaendert = true; }
+    if (geaendert) sichereSpiele();
+  };
+
+  const meineSpiele = (k) => Object.values(spiele).filter((s) => s.spieler.includes(k) && !abgelehnt(s, k));
+  const alleSpiele = (k) => ({
+    spiele: meineSpiele(k).filter((s) => !s.turnier || binDran(s, k)).sort((x, y) => binDran(y, k) - binDran(x, k) || String(y.ende || y.erstellt).localeCompare(String(x.ende || x.erstellt))).map((s) => zeige(s, k)),
+    turniere: Object.values(turniere).filter((t) => t.eingeladen[k] && t.eingeladen[k] !== "nein").sort((x, y) => String(y.erstellt).localeCompare(String(x.erstellt))).map((t) => turnierAnsicht(t, k)),
+  });
+  // Zahl am Symbol: Spiele, in denen man dran ist, Einladungen und Freundschaftsanfragen
+  const offen = (k) => meineSpiele(k).filter((s) => binDran(s, k)).length + Object.values(turniere).filter((t) => t.stand === "anmeldung" && t.eingeladen[k] === "offen").length + netz.anfragen.filter((x) => x.an === k && konto(x.von)).length;
+
+  // Werte für die Mitteilungen (Bedingungen und Platzhalter)
+  const zusatz = (k) => {
+    const ko = meineSpiele(k).filter((s) => s.art === "ko" && binDran(s, k));
+    return {
+      koOffen: ko.length,
+      ...(ko.length ? { gegner: name(ko[0].spieler.find((x) => x !== k)) } : {}),
+    };
+  };
+
+  // Nach jedem Speichern des Lernstands: Ist das Tagesziel gerade geschafft, erfahren es die Freunde sofort, einmal am Tag.
+  // Gemerkt wird auch ohne Erlaubnis, sonst käme beim Einschalten eine verspätete Nachricht.
+  const gelernt = (k) => {
+    const { datum } = heute();
+    if (gelerntAm[k] === datum) return;
+    const l = obj(lernstand(k));
+    if (!zielGeschafft(spielstand(obj(l.settings), obj(obj(l.lists).days), datum), datum)) return;
+    gelerntAm[k] = datum;
+    sichereSpiele();
+    if (einstellungen(k).zeigen) for (const id of freundeVon(k)) melde("freunde-gelernt", id, { gegner: name(k) });
+  };
+
+  const live = erstelleLive({
+    uhr, name,
+    fragenZiehen: (n, lf) => vieleFragen(bank(), n, { zufall, ...(lf ? { lf } : {}) }),
+    fertig: (l) => { if (l.length > 1 && l[0].punkte > 0) zaehle(l.map((x) => x.id), l.filter((x) => x.punkte === l[0].punkte).map((x) => x.id)); },
+  });
+
+  const kontoEntfernen = (k) => {
+    delete gelerntAm[k];
+    live.kontoEntfernen(k);
+    netz.paare = netz.paare.filter((p) => p.a !== k && p.b !== k);
+    netz.anfragen = netz.anfragen.filter((x) => x.von !== k && x.an !== k);
+    delete netz.einstellungen[k];
+    delete netz.bilanz[k];
+    for (const t of Object.values(turniere)) if (t.eingeladen[k] && t.stand === "anmeldung") { if (t.von === k) { t.stand = "fertig"; t.abgesagt = true; t.sieger = null; t.ende = uhr().toISOString(); } else t.eingeladen[k] = "nein"; }
+    for (const s of Object.values(spiele)) if (s.stand === "laeuft" && s.spieler.includes(k) && !s.ergebnisse[k]) { s.abgelehnt = [...(s.abgelehnt || []), k]; pruefen(s); }
+    for (const t of Object.values(tage)) { delete t.ergebnisse[k]; delete t.wort[k]; }
+    sichereNetz();
+    sichereSpiele();
+  };
+
+  // ---- Sicherung: Freundschaften, Zustimmungen und Bilanz ziehen mit um, laufende Spiele nicht ----
+  const sichere = () => ({ paare: netz.paare, einstellungen: netz.einstellungen, bilanz: netz.bilanz });
+  const zusammenfuehren = (q, map) => {
+    for (const p of Array.isArray(obj(q).paare) ? q.paare : []) {
+      const a = p && map[p.a], b = p && map[p.b];
+      if (a && b && a !== b && !sindFreunde(a, b)) netz.paare.push({ a, b, am: String(p.am || uhr().toISOString()).slice(0, 30) });
+    }
+    for (const [qk, e] of Object.entries(obj(obj(q).einstellungen))) {
+      const k = map[qk];
+      if (k && !netz.einstellungen[k]) netz.einstellungen[k] = Object.fromEntries(Object.keys(VORGABE).map((x) => [x, typeof obj(e)[x] === "boolean" ? e[x] : VORGABE[x]]));
+    }
+    // Größerer Wert statt Summe: mehrfaches Einspielen ändert nichts weiter
+    for (const [qk, b] of Object.entries(obj(obj(q).bilanz))) {
+      const k = map[qk];
+      if (k) netz.bilanz[k] = Object.fromEntries(["spiele", "siege", "turniere"].map((x) => [x, Math.max(obj(netz.bilanz[k])[x] || 0, Number.isInteger(obj(b)[x]) && b[x] > 0 ? b[x] : 0)]));
+    }
+    sichereNetz();
+  };
+
+  // r: Pfad hinter /api/lernen
+  const behandle = async (req, res, url, r, konto_, { json, lesen }) => {
+    const m = req.method, k = konto_.id;
+    if (!["freunde", "spiele", "turniere", "challenge", "live"].includes(r[0])) return false;
+    aufraeumen();
+    const body = async () => obj(await lesen(req));
+    const gut = (x) => (json(res, 200, x), true);
+    if (r[0] === "freunde") {
+      if (r.length === 1 && m === "GET") return gut(uebersicht(k));
+      if (r[1] === "suche" && m === "GET") return gut(suche(k, url.searchParams.get("q")));
+      if (r[1] === "scoreboard" && m === "GET") return gut(scoreboard(k, url.searchParams.get("art")));
+      if (r[1] === "einstellungen" && m === "PUT") return gut(einstellen(k, await body()));
+      if (r[1] === "anfragen" && r.length === 2 && m === "POST") return gut(anfragen(k, (await body()).konto));
+      if (r[1] === "anfragen" && r.length === 3 && m === "POST") return gut(beantworten(k, r[2], (await body()).annehmen === true));
+      if (r[1] === "anfragen" && r.length === 3 && m === "DELETE") { ohneAnfragen(k, r[2]); sichereNetz(); return gut(uebersicht(k)); }
+      if (r.length === 2 && m === "DELETE") return gut(entfernen(k, r[1]));
+    }
+    if (r[0] === "challenge") {
+      if (r.length === 1 && m === "GET") return gut(challenge(k));
+      if (r.length === 1 && m === "POST") return gut(challengeAntwort(k, await body()));
+      if (r[1] === "wort" && m === "POST") return gut(wortAntwort(k, await body()));
+    }
+    if (r[0] === "spiele") {
+      if (r.length === 1 && m === "GET") return gut(alleSpiele(k));
+      if (r.length === 1 && m === "POST") return gut(herausfordern(k, await body()));
+      if (r.length === 2 && m === "GET") return gut(zeige(meins(r[1], k), k));
+      if (r.length === 3 && m === "POST") {
+        const b = await body();
+        const s = meins(r[1], k);
+        if (r[2] === "start") return gut(start(s, k));
+        if (r[2] === "thema") return gut(themaWaehlen(s, k, b.lf));
+        if (r[2] === "antworten") return gut(antworten(s, k, b));
+        if (r[2] === "ablehnen") return gut(ablehnen(s, k));
+      }
+    }
+    if (r[0] === "turniere") {
+      if (r.length === 1 && m === "POST") return gut(turnierNeu(k, await body()));
+      if (r.length === 3 && m === "POST" && ["annehmen", "ablehnen", "starten"].includes(r[2])) { await body(); return gut(turnierAntwort(turnierMein(r[1], k), k, r[2])); }
+    }
+    if (r[0] === "live") {
+      if (r.length === 1 && m === "POST") return gut(live.erstellen(k, await body()));
+      if (r.length === 2 && m === "GET") return gut(live.stand(r[1], k));
+      if (r.length === 3 && m === "POST") {
+        const b = await body();
+        if (r[2] === "beitreten") return gut(live.beitreten(r[1], k));
+        if (r[2] === "starten") return gut(live.starten(r[1], k));
+        if (r[2] === "antwort") return gut(live.antworten(r[1], k, b));
+        if (r[2] === "verlassen") return gut(live.verlassen(r[1], k));
+      }
+    }
+    return false;
+  };
+
+  // Fristen auch ohne Anfragen abarbeiten, damit die nächste K.-o.-Runde pünktlich beginnt
+  const timer = takt ? setInterval(() => { try { aufraeumen(); } catch (e) { console.warn(`Freunde: ${e.message}`); } }, 60_000) : null;
+  timer?.unref?.();
+  const stop = () => { if (timer) clearInterval(timer); };
+
+  return { behandle, sindFreunde, profil, offen, zusatz, gelernt, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
+};

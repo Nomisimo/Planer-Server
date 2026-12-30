@@ -1,0 +1,409 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { starteServer } from "../src/server.js";
+import { erstelleFreunde } from "../src/freunde/index.js";
+import { LIVE } from "../src/freunde/live.js";
+import { werten, ersteRunde, naechsteRunde, siegerVon } from "../src/freunde/regeln.js";
+import { schnell, tagesFragen, leiterFragen, duellThemen, aussagen } from "../src/freunde/aufgaben.js";
+import { erstelleMitteilungen } from "../src/mitteilungen/index.js";
+import { pruefeZiel } from "../src/mitteilungen/kanaele/webpush.js";
+
+const mc = (i, lf, mehr = {}) => ({ id: `m${lf}-${i}`, type: "mc", lf, topic: `Thema ${lf}`, q: `Frage ${lf} ${i}?`, a: `richtig ${i}`, options: [`richtig ${i}`, "falsch 1", "falsch 2", "falsch 3"], ...mehr });
+const BANK = Object.fromEntries([
+  ...["lf1", "lf2", "lf3", "lf4"].flatMap((lf) => Array.from({ length: 20 }, (_, i) => mc(i, lf, { niveau: 1 + (i % 3) }))),
+  mc(1, "lf9"),
+  { ...mc(99, "lf1"), id: "versteckt", verborgen: true },
+  { ...mc(98, "lf1"), id: "freiwillig", zusatz: true },
+  { ...mc(97, "lf1"), id: "lang", q: "x".repeat(200) },
+  { ...mc(1, "lf11"), id: "z1", diagram: "zeichen" },
+  { id: "r1", type: "card", lf: "lf1", topic: "Ohm", q: "I bei {{U}} V?", a: "{{I}} A", calc: true, ergebnis: { wert: "{{I}}", einheit: "A" }, variablen: { U: { werte: [10, 20] } }, berechnet: { I: { formel: "U / 10" } } },
+].map((a) => [a.id, a]));
+
+// Vier und mehr Konten ohne HTTP, mit gestellter Uhr
+const aufbau = ({ namen = ["Anna", "Ben", "Cem", "Dana", "Emil", "Fee", "Gil", "Hanna"], bank = BANK } = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freunde-"));
+  let jetzt = new Date("2026-12-30T10:00:00Z"); // Mittwoch
+  let konten = namen.map((name, i) => ({ id: "k" + (i + 1), name }));
+  const lern = {};
+  const gemeldet = [];
+  let seed = 7;
+  const zufall = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const neu = () => erstelleFreunde({ dir, konten: () => konten, lernstand: (id) => lern[id] || { settings: {}, lists: {} }, aufgaben: () => bank, uhr: () => jetzt, zufall, takt: false, melde: (inhalt, id, werte) => gemeldet.push([inhalt, id, werte]) });
+  let f = neu();
+  const ruf = async (k, method, pfad, body) => {
+    let r;
+    const url = new URL("http://x/" + pfad);
+    const da = await f.behandle({ method }, null, url, url.pathname.split("/").filter(Boolean).map(decodeURIComponent), konten.find((x) => x.id === k), { json: (_, s, b) => { r = b; }, lesen: async () => body });
+    assert.ok(da, `${method} ${pfad} kennt der Server nicht`);
+    return JSON.parse(JSON.stringify(r));
+  };
+  const freunde = async (a, b) => { await ruf(a, "POST", "freunde/anfragen", { konto: b }); await ruf(b, "POST", `freunde/anfragen/${a}`, { annehmen: true }); };
+  return { dir, ruf, freunde, lern, gemeldet, vor: (h) => { jetzt = new Date(jetzt.getTime() + h * 3600_000); }, tick: () => f.aufraeumen(), f: () => f, neustart: () => { f = neu(); }, loesche: (id) => { konten = konten.filter((k) => k.id !== id); f.kontoEntfernen(id); } };
+};
+const status = (n) => (e) => { assert.equal(e.status, n, e.message); return true; };
+
+test("Freunde: Suche nach Namen, Anfrage, Annehmen, Entfernen", async () => {
+  const u = aufbau();
+  await assert.rejects(u.ruf("k1", "GET", "freunde/suche?q=be"), status(400));
+  assert.deepEqual(await u.ruf("k1", "GET", "freunde/suche?q=BEN"), [{ id: "k2", name: "Ben", status: "frei" }]);
+  assert.equal((await u.ruf("k1", "POST", "freunde/anfragen", { konto: "k2" })).status, "angefragt");
+  await u.ruf("k1", "POST", "freunde/anfragen", { konto: "k2" }); // doppelt schadet nicht
+  assert.deepEqual(u.gemeldet, [["freund-anfrage", "k2", { gegner: "Anna" }]]);
+  assert.equal((await u.ruf("k1", "GET", "freunde")).freunde.length, 0, "erst nach dem Annehmen");
+  assert.equal(u.f().offen("k2"), 1);
+  await assert.rejects(u.ruf("k3", "POST", "freunde/anfragen/k1", { annehmen: true }), status(404)); // fremde Anfrage
+  const b = await u.ruf("k2", "POST", "freunde/anfragen/k1", { annehmen: true });
+  assert.deepEqual(b.freunde.map((x) => x.name), ["Anna"]);
+  u.neustart();
+  assert.deepEqual((await u.ruf("k1", "GET", "freunde")).freunde.map((x) => x.name), ["Ben"]);
+  // Beide fragen einander: gleich befreundet
+  await u.ruf("k1", "POST", "freunde/anfragen", { konto: "k3" });
+  assert.equal((await u.ruf("k3", "POST", "freunde/anfragen", { konto: "k1" })).status, "freund");
+  // Nicht auffindbar
+  await u.ruf("k4", "PUT", "freunde/einstellungen", { suchbar: false, global: "ja" });
+  assert.deepEqual(await u.ruf("k1", "GET", "freunde/suche?q=dana"), []);
+  await assert.rejects(u.ruf("k1", "POST", "freunde/anfragen", { konto: "k4" }), status(404));
+  assert.equal((await u.ruf("k4", "GET", "freunde")).einstellungen.global, false, "nur echte Schalterwerte");
+  assert.deepEqual((await u.ruf("k1", "DELETE", "freunde/k2")).freunde.map((x) => x.name), ["Cem"]);
+  assert.equal((await u.ruf("k2", "GET", "freunde")).freunde.length, 0);
+});
+
+test("Scoreboard: Freunde immer, global nur mit Zustimmung, Woche ab Montag, ohne Truhen-XP", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  u.lern.k1 = { settings: { gamification: { xp: 9999, streak: 4, lastStreakDate: "2026-12-30", xpTage: { "2026-12-27": 500, "2026-12-28": 40, "2026-12-30": 60 } } }, lists: {} };
+  u.lern.k2 = { settings: { gamification: { xp: 1, streak: 2, lastStreakDate: "2026-12-29", xpTage: { "2026-12-29": 130 } } }, lists: {} };
+  const f = await u.ruf("k1", "GET", "freunde/scoreboard");
+  assert.equal(f.ab, "2026-12-28");
+  assert.deepEqual(f.liste.map((x) => [x.name, x.woche, x.serie, x.ich]), [["Ben", 130, 2, false], ["Anna", 100, 4, true]]);
+  assert.deepEqual((await u.ruf("k1", "GET", "freunde/scoreboard?art=global")).liste, []);
+  await u.ruf("k3", "PUT", "freunde/einstellungen", { global: true });
+  const g = await u.ruf("k1", "GET", "freunde/scoreboard?art=global");
+  assert.equal(g.dabei, false);
+  assert.deepEqual(g.liste.map((x) => x.name), ["Cem"]);
+  assert.ok(!JSON.stringify(g).includes("k3"), "keine Konto-Nummern");
+  await u.ruf("k3", "PUT", "freunde/einstellungen", { global: false });
+  assert.deepEqual((await u.ruf("k1", "GET", "freunde/scoreboard?art=global")).liste, []);
+});
+
+test("Aufgaben: nur kurze, sichtbare Auswahlfragen aus der Bank", () => {
+  assert.ok(schnell(BANK["mlf1-1"]));
+  for (const id of ["versteckt", "freiwillig", "lang", "r1"]) assert.ok(!schnell(BANK[id]), id);
+  assert.ok(!duellThemen(BANK, { n: 99 }).includes("lf9"), "zu wenige Fragen");
+  const t = tagesFragen(BANK);
+  assert.equal(t.length, 5);
+  assert.equal(new Set(t.map((x) => x.id)).size, 5);
+  assert.ok(t.some((x) => x.id === "z1") && t.some((x) => x.id === "r1" && x.rechnen && Number.isInteger(x.seed)));
+  const l = leiterFragen(BANK);
+  assert.equal(l.length, 12);
+  const n = l.map((x) => BANK[x.id].niveau || 2);
+  assert.deepEqual(n, [...n].sort());
+  for (const a of aussagen(BANK, 40)) assert.equal(a.stimmt, a.gezeigt === a.a);
+  assert.deepEqual(tagesFragen({}), []);
+});
+
+test("Wertung der Spiele", () => {
+  const fragen = Array.from({ length: 12 }, (_, i) => ({ id: "f" + i, a: "r", stimmt: true }));
+  const r = (n, dann = []) => [...Array(n).fill("r"), ...dann];
+  assert.equal(werten({ art: "rennen", fragen }, { antworten: r(5, ["x", "r"]), sek: 10 }).punkte, 5);
+  assert.equal(werten({ art: "leiter", fragen }, { antworten: r(6, ["x"]), sek: 10 }).punkte, 4, "fällt auf die sichere Sprosse");
+  assert.equal(werten({ art: "leiter", fragen }, { antworten: r(6), sek: 10 }).punkte, 6, "aufgehört");
+  assert.equal(werten({ art: "leiter", fragen }, { antworten: r(3, [null]), sek: 10 }).punkte, 0);
+  assert.equal(werten({ art: "leiter", fragen }, { antworten: r(12), sek: 10 }).punkte, 12);
+  const s = werten({ art: "stimmt", fragen }, { antworten: [true, true, true, false] });
+  assert.deepEqual([s.punkte, s.richtig, s.falsch], [2, 3, 1]);
+  assert.equal(werten({ art: "fachwort" }, { geschafft: true, versuche: 2 }).punkte, 5);
+  assert.equal(werten({ art: "rennen", fragen }, {}), null);
+  assert.deepEqual(siegerVon({ a: { punkte: 3, sek: 9 }, b: { punkte: 3, sek: 5 } }), ["b"]);
+  for (const n of [2, 3, 4, 5, 6, 7, 8]) {
+    let runde = ersteRunde(Array.from({ length: n }, (_, i) => "p" + i));
+    assert.equal(runde.flatMap((m) => [m.a, m.b]).filter(Boolean).length, n);
+    let z = 0;
+    while (runde.length > 1) { runde = naechsteRunde(runde.map((m) => (m.fertig ? m : { ...m, sieger: m.a, fertig: true }))); z++; }
+    assert.equal(z + 1, Math.ceil(Math.log2(n)));
+  }
+});
+
+const spielen = async (u, k, id, richtig, sek = 5) => {
+  const st = await u.ruf(k, "POST", `spiele/${id}/start`);
+  return u.ruf(k, "POST", `spiele/${id}/antworten`, { antworten: st.fragen.map((f, i) => (i < richtig ? f.a : "falsch")), sek: st.spiel.art === "blitzduell" ? st.fragen.map(() => sek) : sek });
+};
+
+test("Blitzduell: abwechselnd Thema wählen, gleiche Fragen, kein Vorgriff auf die Antworten", async () => {
+  const u = aufbau();
+  await assert.rejects(u.ruf("k1", "POST", "spiele", { art: "blitzduell", gegner: ["k2"] }), status(403));
+  await u.freunde("k1", "k2"); await u.freunde("k1", "k3");
+  await assert.rejects(u.ruf("k1", "POST", "spiele", { art: "blitzduell", gegner: ["k2", "k3"] }), status(400));
+  await assert.rejects(u.ruf("k1", "POST", "spiele", { art: "ko", gegner: ["k2"] }), status(400));
+  const s = await u.ruf("k1", "POST", "spiele", { art: "blitzduell", gegner: ["k2"] });
+  assert.equal(s.tun, "thema");
+  assert.equal(s.themen.length, 3);
+  await assert.rejects(u.ruf("k2", "POST", `spiele/${s.id}/thema`, { lf: s.themen[0] }), status(409));
+  await assert.rejects(u.ruf("k3", "GET", `spiele/${s.id}`), status(404));
+  await assert.rejects(u.ruf("k1", "POST", `spiele/${s.id}/thema`, { lf: "lf9" }), status(400));
+  const start = await u.ruf("k1", "POST", `spiele/${s.id}/thema`, { lf: s.themen[0] });
+  assert.equal(start.fragen.length, 3);
+  await spielen(u, "k1", s.id, 3);
+  await assert.rejects(u.ruf("k1", "POST", `spiele/${s.id}/antworten`, { antworten: [] }), status(409));
+  assert.deepEqual(u.gemeldet.at(-1), ["spiel-dran", "k2", { gegner: "Anna", spielname: "Blitzduell" }]);
+  const sicht = await u.ruf("k2", "GET", `spiele/${s.id}`);
+  assert.deepEqual(sicht.runden[0].gegner, [], "Ergebnis der anderen erst nach der eigenen Runde");
+  assert.equal(sicht.spieler.find((p) => !p.ich).ergebnis.punkte, 0);
+  assert.deepEqual((await u.ruf("k2", "POST", `spiele/${s.id}/start`)).fragen, start.fragen);
+  let z = await spielen(u, "k2", s.id, 1);
+  for (const [a, b] of [["k2", "k1"], ["k1", "k2"]]) {
+    z = await u.ruf(a, "GET", `spiele/${s.id}`);
+    await u.ruf(a, "POST", `spiele/${s.id}/thema`, { lf: z.themen[0] });
+    await spielen(u, a, s.id, 2); z = await spielen(u, b, s.id, 2);
+  }
+  assert.equal(z.stand, "fertig");
+  assert.equal(z.spieler.find((p) => p.name === "Anna").sieger, true);
+  assert.deepEqual(z.spieler.map((p) => p.ergebnis.punkte), [7, 5]);
+  assert.equal((await u.ruf("k1", "GET", "freunde")).ich.siege, 1);
+  // Frist: Wer nicht weiterspielt, verliert. Hat noch niemand gespielt, zählt es nicht.
+  const d = await u.ruf("k1", "POST", "spiele", { art: "blitzduell", gegner: ["k2"] });
+  const e = await u.ruf("k1", "POST", "spiele", { art: "blitzduell", gegner: ["k3"] });
+  await u.ruf("k1", "POST", `spiele/${d.id}/thema`, { lf: d.themen[0] });
+  await spielen(u, "k1", d.id, 0);
+  u.vor(73);
+  assert.equal((await u.ruf("k1", "GET", `spiele/${d.id}`)).spieler[0].sieger, true);
+  assert.equal((await u.ruf("k1", "GET", `spiele/${e.id}`)).stand, "abgelaufen");
+});
+
+test("Spiele für mehrere: alle bekommen dieselben Fragen, Ergebnisse erst nach dem eigenen Versuch", async () => {
+  const u = aufbau();
+  for (const k of ["k2", "k3", "k4"]) await u.freunde("k1", k);
+  for (const art of ["rennen", "stimmt", "leiter", "fachwort"]) {
+    const s = await u.ruf("k1", "POST", "spiele", { art, gegner: ["k2", "k3", "k4"] });
+    const a = await u.ruf("k1", "POST", `spiele/${s.id}/start`);
+    const b = await u.ruf("k2", "POST", `spiele/${s.id}/start`);
+    assert.deepEqual(a.fragen, b.fragen);
+    assert.equal(a.wort, b.wort);
+    const gut = art === "fachwort" ? { geschafft: true, versuche: 2, sek: 3 } : art === "stimmt" ? { antworten: a.fragen.map((f) => f.stimmt) } : { antworten: a.fragen.map((f) => f.a), sek: 4 };
+    const mies = art === "fachwort" ? { geschafft: false, versuche: 6, sek: 3 } : art === "stimmt" ? { antworten: a.fragen.map((f) => !f.stimmt) } : { antworten: ["falsch"], sek: 4 };
+    await u.ruf("k1", "POST", `spiele/${s.id}/antworten`, mies);
+    assert.equal((await u.ruf("k2", "GET", `spiele/${s.id}`)).spieler[0].ergebnis, undefined);
+    await assert.rejects(u.ruf("k1", "POST", `spiele/${s.id}/antworten`, gut), status(409));
+    await u.ruf("k2", "POST", `spiele/${s.id}/antworten`, gut);
+    await u.ruf("k3", "POST", `spiele/${s.id}/ablehnen`);
+    assert.equal((await u.ruf("k1", "GET", `spiele/${s.id}`)).stand, "laeuft");
+    u.vor(73);
+    const z = await u.ruf("k1", "GET", `spiele/${s.id}`);
+    assert.equal(z.stand, "fertig", art);
+    assert.deepEqual(z.spieler.filter((p) => p.sieger).map((p) => p.name), ["Ben"], art);
+    assert.ok(!(await u.ruf("k3", "GET", "spiele")).spiele.some((x) => x.id === s.id));
+  }
+  u.vor(24 * 15); u.tick();
+  assert.equal((await u.ruf("k1", "GET", "spiele")).spiele.length, 0, "alte Spiele räumt der Server weg");
+});
+
+test("K.-o.-Runde: zu zweit ein Duell, sonst Turnier mit Freilos, Fristen und Sieger", async () => {
+  const u = aufbau();
+  for (const k of ["k2", "k3", "k4", "k5"]) await u.freunde("k1", k);
+  const zwei = await u.ruf("k1", "POST", "turniere", { gegner: ["k2"] });
+  await assert.rejects(u.ruf("k1", "POST", `turniere/${zwei.id}/starten`), status(409));
+  const los = await u.ruf("k2", "POST", `turniere/${zwei.id}/annehmen`);
+  assert.equal(los.stand, "laeuft");
+  assert.equal(los.baum.length, 1);
+  const id = los.baum[0][0].spiel;
+  assert.equal((await u.ruf("k2", "POST", `spiele/${id}/start`)).fragen.length, 9);
+  await spielen(u, "k2", id, 9);
+  await spielen(u, "k1", id, 9, 3); // gleich viele Punkte, aber schneller
+  const t2 = (await u.ruf("k1", "GET", "spiele")).turniere[0];
+  assert.equal(t2.sieger, "Anna");
+  assert.equal(t2.gewonnen, true);
+  assert.equal((await u.ruf("k1", "GET", "freunde")).ich.turniere, 1);
+
+  // Zu fünft: k5 sagt ab, k4 antwortet nicht. Nach 24 Stunden geht es mit den Zusagen los.
+  const t = await u.ruf("k1", "POST", "turniere", { gegner: ["k2", "k3", "k4", "k5"] });
+  await u.ruf("k2", "POST", `turniere/${t.id}/annehmen`);
+  await u.ruf("k3", "POST", `turniere/${t.id}/annehmen`);
+  await u.ruf("k5", "POST", `turniere/${t.id}/ablehnen`);
+  assert.equal(u.f().offen("k4"), 1);
+  u.vor(25); u.tick();
+  const lies = async (k) => (await u.ruf(k, "GET", "spiele")).turniere.find((x) => x.id === t.id);
+  let a = await lies("k1");
+  assert.equal(a.baum[0].length, 2);
+  assert.equal(a.baum[0].filter((m) => m.fertig).length, 1, "ein Freilos");
+  // Im Duell spielt nur eine Person: die andere scheidet mit Ablauf der Frist aus
+  const offen = [];
+  for (const k of ["k1", "k2", "k3"]) for (const m of (await lies(k)).baum[0]) if (m.spiel) offen.push([k, m.spiel]);
+  assert.equal(offen.length, 2);
+  await spielen(u, ...offen[0], 2);
+  u.vor(25); u.tick();
+  a = await lies("k1");
+  assert.equal(a.baum.length, 2);
+  // Im Finale spielt niemand: kein Sieger, und nichts bleibt hängen
+  u.vor(25); u.tick();
+  a = await lies("k1");
+  assert.equal(a.stand, "fertig");
+  assert.equal(a.sieger, null);
+});
+
+test("Tages-Challenge und Wort des Tages: für alle gleich, ein Versuch, am nächsten Tag neu", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  const a = await u.ruf("k1", "GET", "challenge");
+  const b = await u.ruf("k3", "GET", "challenge");
+  assert.equal(a.tag, "2026-12-30");
+  assert.deepEqual(a.fragen, b.fragen);
+  const alle = a.fragen.map((f) => (f.rechnen ? true : f.a));
+  const nach = await u.ruf("k1", "POST", "challenge", { tag: a.tag, antworten: alle, sek: 50 });
+  assert.equal(nach.ich.punkte, 5);
+  await assert.rejects(u.ruf("k1", "POST", "challenge", { antworten: alle }), status(409));
+  const vorher = await u.ruf("k2", "GET", "challenge");
+  assert.equal(vorher.freundeFertig, 1);
+  assert.deepEqual(vorher.liste, [], "Ergebnisse der Freunde erst nach dem eigenen Versuch");
+  const k2 = await u.ruf("k2", "POST", "challenge", { antworten: ["falsch"], sek: 5 });
+  assert.deepEqual(k2.liste.map((x) => [x.name, x.punkte]), [["Anna", 5], ["Ben", 0]]);
+  assert.equal((await u.ruf("k3", "POST", "challenge", { antworten: alle })).liste.length, 1, "nur Freunde stehen in der Liste");
+  assert.equal((await u.ruf("k1", "POST", "challenge/wort", { geschafft: true, versuche: 3, sek: 20 })).wort.ich.punkte, 4);
+  await assert.rejects(u.ruf("k1", "POST", "challenge/wort", { geschafft: true, versuche: 1 }), status(409));
+  u.vor(24);
+  await assert.rejects(u.ruf("k1", "POST", "challenge", { tag: a.tag, antworten: alle }), status(409));
+  const morgen = await u.ruf("k1", "GET", "challenge");
+  assert.equal(morgen.ich, undefined);
+  const schon = new Set(a.fragen.filter((f) => BANK[f.id].type === "mc" && f.id !== "z1").map((f) => f.id));
+  assert.ok(!morgen.fragen.some((f) => schon.has(f.id)), "nicht gleich wieder dieselben");
+});
+
+test("Live-Quiz: mit Code, gleiche Zeit, Lösung erst danach, schnelle Antworten zählen mehr", async () => {
+  const u = aufbau();
+  const q = await u.ruf("k1", "POST", "live", {});
+  assert.match(q.code, /^\d{5}$/);
+  await assert.rejects(u.ruf("k1", "POST", `live/${q.code}/starten`), status(409));
+  await assert.rejects(u.ruf("k2", "POST", "live/00000/beitreten"), status(404));
+  await u.ruf("k2", "POST", `live/${q.code}/beitreten`); // auch ohne Freundschaft
+  await assert.rejects(u.ruf("k3", "GET", `live/${q.code}`), status(403));
+  await assert.rejects(u.ruf("k2", "POST", `live/${q.code}/starten`), status(403));
+  let s = await u.ruf("k1", "POST", `live/${q.code}/starten`);
+  assert.equal(s.phase, "frage");
+  assert.equal(s.frage.a, undefined, "keine Lösung vor dem Ende der Frage");
+  await assert.rejects(u.ruf("k3", "POST", `live/${q.code}/beitreten`), status(409));
+  const loesung = (id) => BANK[id].a;
+  const sek = (n) => u.vor(n / 3600);
+  sek(LIVE.bereit + 1);
+  await u.ruf("k2", "GET", `live/${q.code}`);
+  s = await u.ruf("k1", "POST", `live/${q.code}/antwort`, { nr: 0, antwort: loesung(s.frage.id) });
+  assert.equal(s.phase, "frage");
+  assert.ok(s.spieler.every((p) => p.punkte === 0), "Punktestand verrät die Antwort nicht");
+  sek(5);
+  s = await u.ruf("k2", "POST", `live/${q.code}/antwort`, { nr: 0, antwort: loesung(s.frage.id) });
+  assert.equal(s.phase, "loesung");
+  assert.ok(s.spieler[0].name === "Anna" && s.spieler[0].punkte > s.spieler[1].punkte && s.spieler[1].punkte >= 500);
+  assert.equal(s.frage.a, loesung(s.frage.id));
+  // Danach antwortet niemand mehr: Das Quiz läuft von selbst bis zum Ende
+  sek(600);
+  s = await u.ruf("k1", "GET", `live/${q.code}`);
+  assert.equal(s.phase, "ende");
+  assert.equal((await u.ruf("k1", "GET", "freunde")).ich.siege, 1);
+  await u.ruf("k1", "GET", `live/${q.code}`);
+  assert.equal((await u.ruf("k1", "GET", "freunde")).ich.siege, 1, "nur einmal gezählt");
+});
+
+test("Konto löschen räumt Freundschaften, Spiele und Turniere auf", async () => {
+  const u = aufbau();
+  for (const k of ["k2", "k3"]) await u.freunde("k1", k);
+  const s = await u.ruf("k1", "POST", "spiele", { art: "rennen", gegner: ["k2"] });
+  const t = await u.ruf("k1", "POST", "turniere", { gegner: ["k2", "k3"] });
+  await u.ruf("k2", "POST", `turniere/${t.id}/annehmen`);
+  await u.ruf("k3", "POST", `turniere/${t.id}/annehmen`);
+  await spielen(u, "k1", s.id, 2);
+  u.loesche("k2");
+  assert.deepEqual((await u.ruf("k1", "GET", "freunde")).freunde.map((x) => x.name), ["Cem"]);
+  assert.equal((await u.ruf("k1", "GET", `spiele/${s.id}`)).stand, "abgelaufen");
+  for (let i = 0; i < 3; i++) { u.vor(25); u.tick(); }
+  assert.equal((await u.ruf("k1", "GET", "spiele")).turniere[0].stand, "fertig");
+});
+
+test("Mitteilung „Freunde haben gelernt“: sofort beim Tagesziel, einmal am Tag, beide Seiten müssen zustimmen", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  await u.freunde("k3", "k2");
+  await u.freunde("k1", "k4");
+  u.gemeldet.length = 0;
+  const xp = (n, tag = "2026-12-30") => ({ settings: { gamification: { streak: 1, xpTage: { [tag]: n } } }, lists: {} });
+  await u.ruf("k2", "PUT", "freunde/einstellungen", { zeigen: true });
+  u.lern.k2 = xp(30);
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 0, "Ziel noch nicht geschafft");
+  u.lern.k2 = xp(60);
+  u.f().gelernt("k2"); u.f().gelernt("k2");
+  assert.deepEqual(u.gemeldet, [["freunde-gelernt", "k1", { gegner: "Ben" }], ["freunde-gelernt", "k3", { gegner: "Ben" }]]);
+  u.neustart();
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 2, "auch nach einem Neustart nicht doppelt");
+  // Ohne Erlaubnis nichts, auch nicht nachträglich beim Einschalten
+  u.lern.k4 = xp(60);
+  u.f().gelernt("k4");
+  await u.ruf("k4", "PUT", "freunde/einstellungen", { zeigen: true });
+  u.f().gelernt("k4");
+  assert.equal(u.gemeldet.length, 2);
+  u.vor(24);
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 2, "gestern zählt nicht für heute");
+  u.lern.k2 = xp(60, "2026-12-31");
+  u.f().gelernt("k2");
+  assert.equal(u.gemeldet.length, 4);
+
+  const gesendet = [];
+  let settings = {};
+  const m = erstelleMitteilungen({
+    dir: fs.mkdtempSync(path.join(os.tmpdir(), "mitt-")), takt: false, uhr: () => new Date("2026-12-30T17:05:00Z"),
+    konto: (id) => ({ id, name: "Anna" }), lernstand: () => ({ settings, lists: {} }), zusatz: (id) => u.f().zusatz(id),
+    kanaele: { webpush: { pruefeZiel, senden: async (_, n) => { gesendet.push(n); return "ok"; } } },
+  });
+  await m.behandle({ method: "POST" }, null, ["geraete"], { id: "k1" }, { json: () => {}, lesen: async () => ({ kanal: "webpush", ziel: { endpoint: "https://web.push.apple.com/Qabcdef", keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) } }, name: "iPhone", zeitzone: "Europe/Berlin", adresse: "https://planer.example.org" }) });
+  const melden = () => m.ausloesen("freunde-gelernt", "k1", { werte: { gegner: "Ben" } });
+  await melden();
+  assert.equal(gesendet.length, 0, "Voreinstellung ist aus");
+  settings = { mitteilungen: { an: ["freunde-gelernt"] } };
+  await melden();
+  assert.equal(gesendet.length, 1);
+  assert.match(gesendet[0].titel, /^Ben /);
+  // Ereignisse: nicht öfter als sechsmal am Tag
+  for (let i = 0; i < 9; i++) await m.ausloesen("spiel-dran", "k1", { werte: { gegner: "Ben", spielname: "Blitzduell" } });
+  assert.equal(gesendet.length, 7);
+  settings = { mitteilungen: { aus: ["spiel-neu"] } };
+  await m.ausloesen("spiel-neu", "k1", { werte: { gegner: "Ben", spielname: "Blitzduell" } });
+  assert.equal(gesendet.length, 7);
+});
+
+test("Über HTTP: Anmeldung nötig, Zahl in /stand, Freundschaften ziehen mit der Sicherung um", async () => {
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "fs-"));
+  const server = (dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "fs-"))) => starteServer({ port: 0, dataDir, host: "127.0.0.1", lernen: { adminName: "Momo", adminPasswort: "geheim-123" } });
+  const a = await server(dirA), b = await server();
+  const ruf = async (s, method, p, token, body) => {
+    const r = await fetch(`http://127.0.0.1:${s.port}/api/lernen/${p}`, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return { status: r.status, body: await r.json() };
+  };
+  const an = async (s, name, passwort) => (await ruf(s, "POST", "anmelden", "", { name, passwort })).body.token;
+  try {
+    assert.equal((await ruf(a, "GET", "freunde")).status, 401);
+    const momo = await an(a, "Momo", "geheim-123");
+    const lea = (await ruf(a, "POST", "konten", momo, { name: "Lea", passwort: "lernen-123" })).body;
+    const tl = await an(a, "Lea", "lernen-123");
+    assert.equal((await ruf(a, "POST", "freunde/anfragen", momo, { konto: lea.id })).status, 200);
+    assert.equal((await ruf(a, "GET", "stand", tl)).body.spiele, 1);
+    const ich = (await ruf(a, "GET", "ich", momo)).body.konto.id;
+    await ruf(a, "POST", `freunde/anfragen/${ich}`, tl, { annehmen: true });
+    await ruf(a, "PUT", "freunde/einstellungen", tl, { global: true });
+    assert.equal((await ruf(a, "POST", "spiele", momo, { art: "rennen", gegner: [lea.id] })).status, 409, "ohne Aufgaben kein Spiel");
+    assert.equal((await ruf(a, "GET", "freunde/quatsch", momo)).status, 404);
+    // Speichern des Lernstands prüft das Tagesziel
+    const tag = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin" }).format(new Date());
+    assert.equal((await ruf(a, "POST", "fortschritt", tl, { settings: { gamification: { streak: 1, xpTage: { [tag]: 60 } } } })).status, 200);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dirA, "lernen", "spiele.json"), "utf8")).gelerntAm, { [lea.id]: tag });
+    const sicherung = (await ruf(a, "GET", "sicherung", momo)).body;
+    const m2 = await an(b, "Momo", "geheim-123");
+    for (let i = 0; i < 2; i++) assert.equal((await ruf(b, "POST", "sicherung", m2, { sicherung })).status, 200);
+    const f = (await ruf(b, "GET", "freunde", m2)).body.freunde;
+    assert.deepEqual(f.map((x) => x.name), ["Lea"]);
+    assert.deepEqual((await ruf(b, "GET", "freunde/scoreboard?art=global", m2)).body.liste.map((x) => x.name), ["Lea"]);
+    await ruf(a, "DELETE", `konten/${lea.id}`, momo);
+    assert.equal((await ruf(a, "GET", "freunde", momo)).body.freunde.length, 0);
+  } finally { await Promise.all([a.stop(), b.stop()]); }
+});
