@@ -114,7 +114,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 | `GET/POST/PUT/DELETE /api/lernen/konten[/:id]` | Admin: Konten. `{ rolle: "admin", super: true }` macht zum Super-Admin (nur Super-Admins) |
 | `GET /api/lernen/nutzer` | Super-Admin: alle Konten mit Statistik (heute, 7 und 30 Tage, gesamt), Sternen, Lerntagen und Geräten |
 | `GET /api/lernen/nutzung?zeitraum=heute\|woche\|monat` | Super-Admin: Auswertung ohne Namen, `{ zuWenige: true }` bei weniger als drei Personen |
-| `GET /api/lernen/inhalte/:name`, `PUT …` | `nachschlagewerk` lesen alle Angemeldeten, `moodle` (Kurs-Links) nur Admins und freigeschaltete Konten (`PUT /api/lernen/konten/:id` mit `{ moodle: true }`), `PUT { inhalt }` nur Admins, landet im Pool. Schul-Links bleiben so aus dem öffentlichen App-Repo |
+| `PUT /api/lernen/berufe` | Admin: welche Berufe alle wählen können, `{ offen: ["vt", "but"] }`. `vt` ist immer offen, `GET /api/lernen/ich` liefert die Liste als `berufe`. Jede Person hat ihren Beruf in `settings.beruf`, Aufgaben gehören über ihr Lernfeld (`but1` bis `but11`, `butwiso`) zu einem Beruf |
+| `GET /api/lernen/inhalte/:name`, `PUT …` | `nachschlagewerk` lesen alle Angemeldeten, `moodle` und `moodle-but` (Kurs-Links je Beruf) nur Admins und freigeschaltete Konten (`PUT /api/lernen/konten/:id` mit `{ moodle: true }`), `PUT { inhalt }` nur Admins, landet im Pool. Schul-Links bleiben so aus dem öffentlichen App-Repo |
 | `PUT /api/lernen/app` | Super-Admin: Web-App hochladen `{ html }` |
 | `GET /api/lernen/app/update` | Admin: `{ app, server }`, je `{ installiert, neueste, url, neu }`. GitHub wird höchstens alle 15 Minuten gefragt, mit `?frisch=1` alle 30 Sekunden |
 | `POST /api/lernen/app/update` | Admin: neueste Web-App aus dem GitHub-Release einspielen → `{ geaendert, version, vorher }` |

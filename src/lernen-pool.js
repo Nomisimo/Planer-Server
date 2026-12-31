@@ -10,16 +10,18 @@
 //   verbergen, zeigen
 //   import     viele Aufgaben auf einmal, dazu ids zum Verbergen oder Wiederzeigen, Inhalt in pool/<id>.json
 //   lexikon    ein Lexikon-Eintrag: lexikon { id, ... } (aus: ausblenden, loeschen: Server-Fassung entfernen)
-//   inhalt     ganze Datei für moodle oder nachschlagewerk, Inhalt in pool/<id>.json
+//   inhalt     ganze Datei für moodle, moodle-but oder nachschlagewerk, Inhalt in pool/<id>.json
 // status: offen | frei | abgelehnt | erledigt. „erledigt“ (true/false) bleibt für ältere Apps.
 //
 // Verlauf (verlauf.jsonl): eine Zeile je freigegebener Änderung,
-//   { id, ziel: "aufgabe:<id>" | "lexikon:<id>" | "moodle", art, version?, zeit, von, freigabe, notiz, titel, felder: { feld: { alt, neu } } }
+//   { id, ziel: "aufgabe:<id>" | "lexikon:<id>" | "moodle" | "moodle-but", art, version?, zeit, von, freigabe, notiz, titel, felder: { feld: { alt, neu } } }
 import fs from "node:fs";
 import path from "node:path";
+import { istMoodle } from "./berufe.js";
 
 const MAX_EINTRAEGE = 2000;
 const MAX_PAKET = 5000;
+const moodleTitel = (name) => (name === "moodle-but" ? "Moodle-Links Bild und Ton" : "Moodle-Links");
 const ARTEN = ["meldung", "aufgabe", "neu", "verbergen", "zeigen", "import", "lexikon", "inhalt"];
 const SCHALTER = ["verbergen", "zeigen"];
 const MIT_PAKET = ["import", "inhalt"];
@@ -235,7 +237,7 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
     inhaltPruefen(inhalt);
     const alt = inhaltLesen(name);
     if (alt && wertGleich(alt.inhalt, inhalt)) throw fehler(400, "Nichts geändert");
-    const titel = name === "moodle" ? "Moodle-Links" : "Lexikon-Datei";
+    const titel = istMoodle(name) ? moodleTitel(name) : "Lexikon-Datei";
     const e = einreichen({ art: "inhalt", name, q: titel, text: "", notiz: kurz(notiz, 300) }, k);
     atomar(paketDatei(e.id), JSON.stringify({ inhalt, basis: (alt && alt.geaendert) || null }));
     return e;
@@ -339,7 +341,7 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
       if (!trotzdem && ((alt && alt.geaendert) || null) !== p.basis) throw konflikt();
       const vorher = new Map(lexikon().map((x) => [x.id, x]));
       inhaltSchreiben(e.name, p.inhalt, k);
-      if (e.name === "moodle") zeilen.push(zeile(e, k, { ziel: "moodle", art: "aendern", titel: "Moodle-Links", felder: { moodle: { alt: (alt && alt.inhalt) || null, neu: p.inhalt } } }));
+      if (istMoodle(e.name)) zeilen.push(zeile(e, k, { ziel: e.name, art: "aendern", titel: moodleTitel(e.name), felder: { moodle: { alt: (alt && alt.inhalt) || null, neu: p.inhalt } } }));
       else {
         for (const n of lexikon()) {
           const a = vorher.get(n.id) || null;
@@ -425,7 +427,7 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
       const p = Object.hasOwn(pool, e.id) ? pool[e.id] : null;
       if (!p || typeof p !== "object") return false;
       return e.art === "import" ? Array.isArray(p.aufgaben) && p.aufgaben.every((a) => a && typeof a.id === "string" && ID.test(a.id)) && !!p.basis && typeof p.basis === "object" && SCHALTER.every((art) => p[art] === undefined || (Array.isArray(p[art]) && p[art].every((x) => typeof x === "string")))
-        : ["moodle", "nachschlagewerk"].includes(e.name) && !!p.inhalt && typeof p.inhalt === "object" && !Array.isArray(p.inhalt);
+        : (istMoodle(e.name) || e.name === "nachschlagewerk") && !!p.inhalt && typeof p.inhalt === "object" && !Array.isArray(p.inhalt);
     };
     const meldungen = (Array.isArray(s.meldungen) ? s.meldungen : []).filter((m) => {
       if (!m || typeof m !== "object" || typeof m.id !== "string" || !ID.test(m.id)) return false;

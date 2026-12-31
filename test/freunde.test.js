@@ -31,7 +31,7 @@ const aufbau = ({ namen = ["Anna", "Ben", "Cem", "Dana", "Emil", "Fee", "Gil", "
   const gemeldet = [];
   let seed = 7;
   const zufall = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-  const neu = () => erstelleFreunde({ dir, konten: () => konten, lernstand: (id) => lern[id] || { settings: {}, lists: {} }, aufgaben: () => bank, uhr: () => jetzt, zufall, takt: false, melde: (inhalt, id, werte) => gemeldet.push([inhalt, id, werte]) });
+  const neu = () => erstelleFreunde({ dir, konten: () => konten, lernstand: (id) => lern[id] || { settings: {}, lists: {} }, aufgaben: () => bank, beruf: (id) => (lern[id] && lern[id].settings.beruf) || "vt", uhr: () => jetzt, zufall, takt: false, melde: (inhalt, id, werte) => gemeldet.push([inhalt, id, werte]) });
   let f = neu();
   const ruf = async (k, method, pfad, body) => {
     let r;
@@ -99,7 +99,7 @@ test("Profil: Bild und Lerntage nur für Freunde, Bild auch im Scoreboard", asyn
   await u.ruf("k1", "POST", "freunde/anfragen", { konto: "k2" });
   await assert.rejects(u.ruf("k1", "GET", "freunde/k2"), status(404), "eine offene Anfrage reicht nicht");
   await u.ruf("k2", "POST", "freunde/anfragen/k1", { annehmen: true });
-  assert.deepEqual(await u.ruf("k1", "GET", "freunde/k2"), { id: "k2", name: "Ben", woche: 60, serie: 2, ziel: true, siege: 0, turniere: 0, avatar: { fell: "mint", kopf: "helm" }, xp: 340, tage: { "2026-12-30": { n: 12 } } });
+  assert.deepEqual(await u.ruf("k1", "GET", "freunde/k2"), { id: "k2", name: "Ben", beruf: "vt", woche: 60, serie: 2, ziel: true, siege: 0, turniere: 0, avatar: { fell: "mint", kopf: "helm" }, xp: 340, tage: { "2026-12-30": { n: 12 } } });
   assert.equal((await u.ruf("k1", "GET", "freunde/k1")).name, "Anna", "das eigene geht immer");
   assert.deepEqual((await u.ruf("k1", "GET", "freunde/scoreboard")).liste.map((x) => [x.id, x.avatar]), [["k2", { fell: "mint", kopf: "helm" }], ["k1", undefined]]);
   await u.ruf("k2", "PUT", "freunde/einstellungen", { global: true });
@@ -288,6 +288,50 @@ test("Tages-Challenge und Wort des Tages: für alle gleich, ein Versuch, am näc
   assert.equal(morgen.ich, undefined);
   const schon = new Set(a.fragen.filter((f) => BANK[f.id].type === "mc" && f.id !== "z1").map((f) => f.id));
   assert.ok(!morgen.fragen.some((f) => schon.has(f.id)), "nicht gleich wieder dieselben");
+});
+
+test("Berufe: Freundschaft geht überall, Spiele nur im selben Beruf und mit dessen Aufgaben", async () => {
+  const but = ["but2", "but3", "but5"].flatMap((lf) => Array.from({ length: 10 }, (_, i) => mc(i, lf)));
+  const u = aufbau({ bank: { ...BANK, ...Object.fromEntries(but.map((a) => [a.id, a])) } });
+  for (const id of ["k2", "k3"]) u.lern[id] = { settings: { beruf: "but" }, lists: {} };
+  await u.freunde("k1", "k2");
+  await u.freunde("k2", "k3");
+  assert.deepEqual((await u.ruf("k1", "GET", "freunde")).freunde.map((x) => [x.name, x.beruf]), [["Ben", "but"]]);
+  assert.equal((await u.ruf("k1", "GET", "freunde/scoreboard")).liste.length, 2);
+  await assert.rejects(u.ruf("k1", "POST", "spiele", { art: "rennen", gegner: ["k2"] }), (e) => status(409)(e) && /Ben lernt für einen anderen/.test(e.message));
+  await assert.rejects(u.ruf("k1", "POST", "turniere", { gegner: ["k2"] }), status(409));
+  const nurBut = (l) => l.length > 0 && l.every((f) => f.lf.startsWith("but"));
+  for (const art of ["rennen", "stimmt", "leiter"]) {
+    const s = await u.ruf("k2", "POST", "spiele", { art, gegner: ["k3"] });
+    assert.ok(nurBut((await u.ruf("k3", "POST", `spiele/${s.id}/start`)).fragen), art);
+  }
+  const d = await u.ruf("k2", "POST", "spiele", { art: "blitzduell", gegner: ["k3"] });
+  assert.ok(d.themen.every((lf) => lf.startsWith("but")));
+  // Ein laufendes Spiel bleibt beim Beruf, auch wenn jemand wechselt
+  u.lern.k2.settings.beruf = "vt";
+  assert.ok(nurBut((await u.ruf("k2", "POST", `spiele/${d.id}/thema`, { lf: d.themen[0] })).fragen));
+  u.lern.k2.settings.beruf = "but";
+  // Einladung zur K.-o.-Runde, danach Wechsel: Mitmachen geht nicht mehr, Absagen schon
+  const t = await u.ruf("k2", "POST", "turniere", { gegner: ["k3"] });
+  u.lern.k3.settings.beruf = "vt";
+  await assert.rejects(u.ruf("k3", "POST", `turniere/${t.id}/annehmen`, {}), status(409));
+  assert.equal((await u.ruf("k3", "POST", `turniere/${t.id}/ablehnen`, {})).ich, "nein");
+  u.lern.k3.settings.beruf = "but";
+  // Live-Quiz: nur der eigene Beruf kommt rein
+  const q = await u.ruf("k2", "POST", "live", {});
+  await assert.rejects(u.ruf("k1", "POST", `live/${q.code}/beitreten`), status(409));
+  assert.equal((await u.ruf("k3", "POST", `live/${q.code}/beitreten`)).spieler.length, 2);
+  // Tages-Challenge je Beruf, Ergebnisse stehen nicht beieinander
+  const vt = await u.ruf("k1", "GET", "challenge"), bt = await u.ruf("k2", "GET", "challenge");
+  assert.ok(vt.fragen.every((f) => !f.lf.startsWith("but")) && nurBut(bt.fragen));
+  await u.ruf("k2", "POST", "challenge", { antworten: bt.fragen.map((f) => f.a), sek: 9 });
+  await u.ruf("k2", "POST", "challenge/wort", { geschafft: true, versuche: 2 });
+  assert.equal((await u.ruf("k1", "GET", "challenge")).freundeFertig, 0);
+  assert.equal((await u.ruf("k3", "GET", "challenge")).freundeFertig, 1);
+  u.neustart();
+  assert.equal((await u.ruf("k2", "GET", "challenge")).ich.punkte, 5);
+  u.loesche("k2");
+  assert.equal((await u.ruf("k3", "GET", "challenge")).teilnehmer, 0);
 });
 
 test("Live-Quiz: mit Code, gleiche Zeit, Lösung erst danach, schnelle Antworten zählen mehr", async () => {

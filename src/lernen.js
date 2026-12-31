@@ -19,7 +19,8 @@
 //   spiele.json            laufende Spiele, K.-o.-Runden und Tages-Challenge (nicht in Sicherungen)
 //   nutzung.json           neu gewichtete Aufgaben je Tag, ohne Konto, siehe nutzung.js (nicht in Sicherungen)
 //   push-schluessel.json   Schlüssel für Web Push (nicht in Sicherungen)
-//   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle: Kurs-Links, nachschlagewerk: Einträge)
+//   inhalte/<name>.json    von Admins gepflegte Inhalte (moodle, moodle-but: Kurs-Links je Beruf, nachschlagewerk: Einträge)
+//   berufe.json            { offen: ["vt", ...] } welche Berufe alle wählen können, siehe berufe.js
 //   app.html               die Web-App (GET /lernen), hochgeladen oder aus dem GitHub-Release, siehe app-update.js
 //   vor-import/<zeit>/     Stand vor dem Einspielen einer Sicherung (Umzug von einem anderen Server)
 //
@@ -46,6 +47,7 @@ import { erstelleZitadel } from "./zitadel.js";
 import { erstelleMitteilungen } from "./mitteilungen/index.js";
 import { erstelleAppUpdate } from "./app-update.js";
 import { erstelleFreunde } from "./freunde/index.js";
+import { BERUFE, MOODLE_INHALTE, berufVon, istMoodle, moodleInhalt } from "./berufe.js";
 import { erstelleNutzung, geraetAus, geraetAngaben } from "./nutzung.js";
 
 
@@ -60,7 +62,7 @@ const LERN_DATEIEN = {
 const MANIFEST = {
   name: "Prüfungsplaner",
   short_name: "Prüfungsplaner",
-  description: "Lern-App für die Abschlussprüfung Fachkraft für Veranstaltungstechnik",
+  description: "Lern-App für die Abschlussprüfung",
   start_url: "/lernen",
   scope: "/lernen",
   display: "standalone",
@@ -80,7 +82,7 @@ const ZULETZT_MS = 10 * 60_000; // so genau merkt sich der Server, wann ein Ger�
 const MAX_FORTSCHRITT = 15 * 1024 * 1024;
 const MAX_KORREKTUREN = 1000;
 const MAX_INHALT = 5 * 1024 * 1024;
-const INHALTE = ["moodle", "nachschlagewerk"];
+const INHALTE = [...MOODLE_INHALTE, "nachschlagewerk"];
 const FEHLVERSUCHE = 10; // je IP in 15 Minuten
 export const SICHERUNG_FORMAT = "pruefungsplaner-sicherung";
 const MAX_SICHERUNG = 200 * 1024 * 1024;
@@ -201,6 +203,8 @@ function einstellungenMischen(ziel, quelle) {
   }
   const g = spielstandMischen(z.gamification, q.gamification);
   if (g) out.gamification = g;
+  // Der Prüfungstag gehört zum Beruf: Kommt der Beruf aus der Sicherung, kommt er von dort mit
+  if (q.beruf && !z.beruf) { if (q.examDay) out.examDay = q.examDay; else delete out.examDay; }
   return out;
 }
 
@@ -407,13 +411,15 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   // ---- Moodle-Konten und Dateien (moodle.js) ----
   // Adressen, aus denen sich die Moodle der Schule ergibt: Kurs-Links zuerst, dann Quellen der Aufgaben
   const moodleLinks = function* () {
-    const i = lies(inhaltDatei("moodle"), {}).inhalt || {};
-    for (const teil of [i.faecher, i.themen]) for (const liste of Object.values(teil || {})) for (const l of Array.isArray(liste) ? liste : []) yield l && l.url;
+    for (const name of MOODLE_INHALTE) {
+      const i = lies(inhaltDatei(name), {}).inhalt || {};
+      for (const teil of [i.faecher, i.themen]) for (const liste of Object.values(teil || {})) for (const l of Array.isArray(liste) ? liste : []) yield l && l.url;
+    }
     for (const a of Object.values(bank.aufgaben)) for (const l of String(a.quelle || "").match(/https:\/\/[^\s<>"]+/g) || []) if (/moodle|\/pluginfile\.php\//i.test(a.quelle)) yield l;
   };
-  // Kurse aus dem Verzeichnis und den Kurs-Links: „…/course/view.php?id=12“ → 12
-  const moodleKurse = () => {
-    const i = lies(inhaltDatei("moodle"), {}).inhalt || {};
+  // Kurse aus dem Verzeichnis und den Kurs-Links zum Beruf der Person: „…/course/view.php?id=12“ → 12
+  const moodleKurse = (id) => {
+    const i = lies(inhaltDatei(moodleInhalt(berufVonKonto(id))), {}).inhalt || {};
     return [...Object.values(i.kurse || {}), ...[i.faecher, i.themen].flatMap((t) => Object.values(t || {})).flat()]
       .map((l) => (/\/course\/view\.php\?(?:.*&)?id=(\d+)/.exec((l && l.url) || "") || [])[1]).filter(Boolean);
   };
@@ -463,6 +469,21 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     return f.rev;
   };
 
+  // ---- Berufe ----
+  // Die Fachkraft für Veranstaltungstechnik ist immer offen. Weitere Berufe sehen zuerst nur Admins, bis einer sie für alle öffnet.
+  let offen = lies(datei("berufe.json"), {}).offen;
+  const offeneBerufe = () => BERUFE.filter((b) => b === "vt" || (Array.isArray(offen) && offen.includes(b)));
+  const berufeOeffnen = (liste) => {
+    if (!Array.isArray(liste) || liste.some((b) => !BERUFE.includes(b))) throw fehler(400, "Unbekannter Beruf");
+    offen = liste;
+    atomar(datei("berufe.json"), JSON.stringify({ offen: offeneBerufe() }));
+    return { berufe: offeneBerufe() };
+  };
+  function berufVonKonto(id) {
+    const b = berufVon(fortschritt(id));
+    return offeneBerufe().includes(b) || (konten.find((x) => x.id === id) || {}).rolle === "admin" ? b : "vt";
+  }
+
   // ---- Mitteilungen (Push) ----
   const mitteilungen = erstelleMitteilungen({
     dir,
@@ -479,6 +500,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     konten: () => konten,
     lernstand: (id) => fortschritt(id),
     aufgaben: () => bank.aufgaben,
+    beruf: berufVonKonto,
     schwierigkeit: (id) => (kalibrierung[id] && kalibrierung[id].n >= 5 ? kalibrierung[id].d : undefined),
     melde: (inhalt, id, werte) => { mitteilungen.ausloesen(inhalt, id, { werte }).catch((e) => console.warn(`Mitteilungen: ${e.message}`)); },
     ...freundeCfg,
@@ -513,7 +535,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     for (const name of INHALTE) { const i = lies(inhaltDatei(name), null); if (i && i.inhalt) inhalte[name] = i; }
     return {
       format: SICHERUNG_FORMAT, version: 1, erstellt: new Date().toISOString(), von: k.name,
-      konten, aufgaben: bank, bewertungen, ...pool.sichere(), kalibrierung, inhalte, fortschritt: fort, freunde: freunde.sichere(),
+      konten, aufgaben: bank, bewertungen, ...pool.sichere(), kalibrierung, inhalte, fortschritt: fort, freunde: freunde.sichere(), berufe: offeneBerufe(),
     };
   };
 
@@ -705,6 +727,8 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     pool.zusammenfuehren(neu.pool, map);
     sichereKonten(); sichereBank(); sichereBewertungen();
     freunde.zusammenfuehren(s.freunde, map);
+    // Offene Berufe bleiben offen, sonst stünden Leute nach dem Umzug wieder bei der Veranstaltungstechnik
+    if (Array.isArray(s.berufe)) berufeOeffnen(BERUFE.filter((b) => s.berufe.includes(b) || offeneBerufe().includes(b)));
     atomar(datei("kalibrierung.json"), JSON.stringify(kalibrierung));
     console.log(`Lernen: Sicherung von „${s.von || "?"}“ zusammengeführt durch ${k ? k.name : "?"}, alter Stand in vor-import/${zeit}`);
     return { ok: true, ...bericht, alterStand: `vor-import/${zeit}` };
@@ -770,7 +794,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       return json(res, 200, { ok: true }), true;
     }
     if (r[0] === "ich" && m === "GET") geraetMerken(req, url.searchParams);
-    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true, superAdmin: true }), true;
+    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true, superAdmin: true, berufe: offeneBerufe() }), true;
     if (r[0] === "passwort" && m === "POST") {
       const b = (await lesen(req)) || {};
       // Wer über Zitadel kam und noch kein Passwort hat, setzt eins ohne altes (z. B. für die PC-App)
@@ -823,7 +847,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       if (await moodle.behandle(req, res, r.slice(1), k, { json, lesen })) return true;
     }
 
-    // Verlauf: /verlauf (alles, neueste zuerst), /verlauf/aufgabe/<id>, /verlauf/lexikon/<id>, /verlauf/moodle
+    // Verlauf: /verlauf (alles, neueste zuerst), /verlauf/aufgabe/<id>, /verlauf/lexikon/<id>, /verlauf/moodle, /verlauf/moodle-but
     if (r[0] === "verlauf" && m === "GET") {
       admin(k);
       if (r.length === 1) return json(res, 200, pool.verlaufGesamt(+url.searchParams.get("limit") || 200)), true;
@@ -839,6 +863,12 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     if ((r[0] === "nutzer" || r[0] === "nutzung") && r.length === 1 && m === "GET") {
       superAdmin(k);
       return json(res, 200, r[0] === "nutzer" ? { nutzer: nutzung.nutzer() } : nutzung.auswertung(url.searchParams.get("zeitraum") || "heute")), true;
+    }
+
+    // Berufe für alle öffnen oder wieder schließen
+    if (r[0] === "berufe" && r.length === 1 && m === "PUT") {
+      admin(k);
+      return json(res, 200, berufeOeffnen(((await lesen(req)) || {}).offen)), true;
     }
 
     if (r[0] === "konten") {
@@ -900,7 +930,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     if (r[0] === "inhalte" && r.length === 2) {
       const name = r[1];
       if (!INHALTE.includes(name)) throw fehler(404, "Unbekannter Inhalt");
-      if (m === "GET" && name === "moodle" && !darfMoodle(k)) return json(res, 200, { inhalt: null, geaendert: null }), true;
+      if (m === "GET" && istMoodle(name) && !darfMoodle(k)) return json(res, 200, { inhalt: null, geaendert: null }), true;
       if (m === "GET") return json(res, 200, inhaltLesen(name) || { inhalt: null, geaendert: null }), true;
       if (m === "PUT") {
         admin(k);
