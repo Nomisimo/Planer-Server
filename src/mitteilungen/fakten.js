@@ -4,6 +4,8 @@
 // Serie und Tagesziel rechnen wie die App (src/gamification.js im Klausurplaner). Die gemeinsamen Testfälle
 // stehen in test/mitteilungen.test.js hier und in test/gamification-server.test.mjs dort.
 
+import { berufVon, berufVonLf } from "../berufe.js";
+
 export const TAGES_XP = 50; // wie gamification.TAGES_XP in der App
 const GRUND_XP = 10;
 
@@ -46,10 +48,10 @@ export const spielstand = (settings, days, heute) => {
 export const serie = (g, heute) => (g.lastStreakDate === heute || g.lastStreakDate === plusTage(heute, -1) ? g.streak : 0);
 export const zielGeschafft = (g, heute) => zahl(g.xpTage[heute]) >= TAGES_XP || g.lastStreakDate === heute;
 
-// Fällige Wiederholungen: nur Aufgaben, die im Lernplan sichtbar sind (nicht verborgen, nicht freiwillig)
-const faellig = (lists, aufgaben, jetzt) => {
+// Fällige Wiederholungen: nur Aufgaben aus dem eigenen Beruf, die im Lernplan sichtbar sind (nicht verborgen, nicht freiwillig)
+const faellig = (lists, aufgaben, jetzt, beruf) => {
   const sichtbar = new Set();
-  for (const a of Object.values(obj(aufgaben))) if (a && !a.verborgen && !a.zusatz) sichtbar.add(a.stateId || a.id);
+  for (const a of Object.values(obj(aufgaben))) if (a && !a.verborgen && !a.zusatz && berufVonLf(a.lf) === beruf) sichtbar.add(a.stateId || a.id);
   for (const id of Object.keys(obj(lists.cards))) sichtbar.add(id);
   let n = 0;
   for (const [id, s] of Object.entries(obj(lists.state))) {
@@ -78,7 +80,7 @@ export const fakten = ({ jetzt, zeitzone, lernstand, aufgaben = {}, name = "", z
     schutz: settings.antje ? zahl(obj(settings.vorrat).schutz) : 0,
     tageBisPruefung: pruefung ? tageZwischen(datum, pruefung) : undefined,
     tageOhneLernen: gelernt.length ? Math.max(0, tageZwischen(gelernt[gelernt.length - 1], datum)) : undefined,
-    faellig: faellig(lists, aufgaben, jetzt),
+    faellig: faellig(lists, aufgaben, jetzt, berufVon(lernstand)),
     minuten: zahl(settings.minuten) || 20,
     name: String(name || ""),
     // Freunde und Spiele, siehe freunde/index.js: koOffen, gegner

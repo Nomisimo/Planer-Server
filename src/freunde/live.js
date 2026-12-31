@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 export const LIVE = { fragen: 10, sek: 20, bereit: 3, loesung: 7, max: 40, weg: 8, stunden: 2 };
 const fehler = (status, text) => Object.assign(new Error(text), { status });
 
-export const erstelleLive = ({ uhr, fragenZiehen, name, fertig = () => {} }) => {
+export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", fertig = () => {} }) => {
   const quiz = new Map();
   const ms = () => uhr().getTime();
 
@@ -55,11 +55,11 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, fertig = () => {} }) => 
   const erstellen = (k, { lf } = {}) => {
     aufraeumen();
     for (const [c, q] of quiz) if (q.chef === k && q.phase === "warten") quiz.delete(c);
-    const fragen = fragenZiehen(LIVE.fragen, lf);
+    const fragen = fragenZiehen(LIVE.fragen, lf, beruf(k));
     if (fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
     let code;
     do code = String(crypto.randomInt(10000, 100000)); while (quiz.has(code));
-    const q = { code, chef: k, lf: lf || null, erstellt: ms(), fragen, phase: "warten", nr: -1, ab: 0, bis: 0, spieler: new Map() };
+    const q = { code, chef: k, beruf: beruf(k), lf: lf || null, erstellt: ms(), fragen, phase: "warten", nr: -1, ab: 0, bis: 0, spieler: new Map() };
     quiz.set(code, q);
     return beitreten(code, k);
   };
@@ -67,6 +67,7 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, fertig = () => {} }) => 
     const q = finde(code);
     weiter(q);
     if (!q.spieler.has(k)) {
+      if (beruf(k) !== q.beruf) throw fehler(409, "Dieses Quiz läuft für einen anderen Beruf");
       if (q.phase !== "warten") throw fehler(409, "Das Quiz läuft schon");
       if (q.spieler.size >= LIVE.max) throw fehler(409, `Höchstens ${LIVE.max} Personen`);
       q.spieler.set(k, { antworten: [], zuletzt: ms() });

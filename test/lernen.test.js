@@ -380,6 +380,43 @@ test("Inhalte: Nachschlagewerk lesen alle, Moodle-Links nur Freigeschaltete, sch
   } finally { await u.ende(); }
 });
 
+test("Berufe: Admin öffnet Bild und Ton, Moodle-Links je Beruf, Sicherung nimmt beides mit", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    await u.post("/api/lernen/konten", { name: "Lea", passwort: "lernen-123" }, admin);
+    const lea = await u.anmelden("Lea", "lernen-123");
+    const ich = async (t) => (await u.req("/api/lernen/ich", { token: t })).body;
+    const beruf = async (t) => (await u.req("/api/lernen/freunde", { token: t })).body.ich.beruf;
+    assert.deepEqual((await ich(lea)).berufe, ["vt"]);
+    for (const t of [lea, admin]) await u.post("/api/lernen/fortschritt", { settings: { beruf: "but", examDay: "2027-05-12" } }, t);
+    assert.deepEqual([await beruf(lea), await beruf(admin)], ["vt", "but"], "vor der Freigabe nur Vorschau für Admins");
+    assert.equal((await u.post("/api/lernen/berufe", { offen: ["but"] }, lea, "PUT")).status, 403);
+    assert.equal((await u.post("/api/lernen/berufe", { offen: ["koch"] }, admin, "PUT")).status, 400);
+    assert.deepEqual((await u.post("/api/lernen/berufe", { offen: ["but"] }, admin, "PUT")).body.berufe, ["vt", "but"]);
+    await u.neustart();
+    assert.deepEqual((await ich(lea)).berufe, ["vt", "but"]);
+    assert.equal(await beruf(lea), "but");
+    const inhalt = { faecher: { ton: [{ titel: "Kurs", url: "https://example.org/kurs" }] } };
+    assert.equal((await u.frei("/api/lernen/inhalte/moodle-but", { inhalt }, admin, "PUT")).status, 202);
+    assert.equal((await u.req("/api/lernen/inhalte/moodle-but", { token: lea })).body.inhalt, null, "nur freigeschaltet");
+    assert.deepEqual((await u.req("/api/lernen/inhalte/moodle-but", { token: admin })).body.inhalt, inhalt);
+    assert.equal((await u.req("/api/lernen/inhalte/moodle", { token: admin })).body.inhalt, null);
+    const v = (await u.req("/api/lernen/verlauf/moodle-but", { token: admin })).body;
+    assert.equal((v.zeilen || v)[0].titel, "Moodle-Links Bild und Ton");
+    const s = (await u.req("/api/lernen/sicherung", { token: admin })).body;
+    const z = await umgebung();
+    try {
+      const a2 = await z.anmelden("Momo", "geheim-123");
+      await z.post("/api/lernen/fortschritt", { settings: { examDay: "2027-05-11", minuten: 30 } }, a2);
+      assert.equal((await z.post("/api/lernen/sicherung", { sicherung: s }, a2)).status, 200);
+      assert.deepEqual((await z.req("/api/lernen/ich", { token: a2 })).body.berufe, ["vt", "but"]);
+      const f = (await z.req("/api/lernen/fortschritt", { token: a2 })).body.settings;
+      assert.deepEqual([f.beruf, f.examDay, f.minuten], ["but", "2027-05-12", 30], "Prüfungstag kommt mit dem Beruf");
+    } finally { await z.ende(); }
+  } finally { await u.ende(); }
+});
+
 test("Beschriften und Lösungsgrafik: Felder werden geprüft, Lösungsgrafik zählt nicht als Korrektur", async () => {
   const u = await umgebung();
   try {

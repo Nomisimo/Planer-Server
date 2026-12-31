@@ -2,7 +2,10 @@
 //
 // Ablage in <DATA_DIR>/lernen/
 //   freunde.json  { paare: [{ a, b, am }], anfragen: [{ von, an, am }], einstellungen: { konto: { global, suchbar, zeigen } }, bilanz: { konto: { spiele, siege, turniere } } }
-//   spiele.json   { spiele: { id: … }, turniere: { id: … }, tage: { "JJJJ-MM-TT": { fragen, ergebnisse, wort } } }
+//   spiele.json   { spiele: { id: … }, turniere: { id: … }, tage: { "JJJJ-MM-TT": { fragen, ergebnisse, wort, berufe?: { but: { fragen, ergebnisse, wort } } } } }
+//
+// Freundschaften gehen über Berufe hinweg. Spiele, K.-o.-Runden, Live-Quiz und Tages-Challenge laufen nur im selben Beruf
+// und nur mit dessen Aufgaben. Spiele merken sich den Beruf (beruf, fehlt bei Spielen von vor 0.18.0: „vt“).
 //
 // Sichtbar für andere: Name, Profilbild, Outfit, XP, Lerntage (Tag und Anzahl), Serie, Wochenpunkte, Tagesziel und Spielergebnisse, und das nur für Freunde.
 // Im globalen Scoreboard steht nur, wer zugestimmt hat. Prüfungsreife, Fehler und Antworten gehen an niemanden.
@@ -13,6 +16,7 @@ import { ortszeit, plusTage, tageZwischen, spielstand, serie, zielGeschafft } fr
 import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische } from "./aufgaben.js";
 import { ARTEN, RUNDEN, FRAGEN, SEK, VERSUCHE, werten, rangliste, siegerVon, dran, waehlt, rundeWerten, duellStand, duellSieger, ersteRunde, naechsteRunde } from "./regeln.js";
 import { erstelleLive } from "./live.js";
+import { bankFuer } from "../berufe.js";
 import { avatarVon, lerntage } from "../profil.js";
 
 const TZ = "Europe/Berlin"; // Tag und Woche gelten für alle gleich
@@ -29,9 +33,9 @@ const atomar = (file, t) => { const tmp = `${file}.${process.pid}.tmp`; fs.write
 const lies = (file, leer) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return leer; } };
 const neueId = (p) => p + crypto.randomBytes(6).toString("hex");
 
-// konten() → alle Konten, lernstand(id) → { settings, lists }, aufgaben() → Bank, schwierigkeit(id) → Elo oder undefined
+// beruf(id) → Beruf der Person, konten() → alle Konten, lernstand(id) → { settings, lists }, aufgaben() → Bank, schwierigkeit(id) → Elo oder undefined
 // melde(inhalt, konto, werte) löst eine Mitteilung aus
-export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
+export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () => "vt", schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
   const datei = (n) => path.join(dir, n);
   const f0 = obj(lies(datei("freunde.json"), {}));
   const netz = { paare: Array.isArray(f0.paare) ? f0.paare : [], anfragen: Array.isArray(f0.anfragen) ? f0.anfragen : [], einstellungen: obj(f0.einstellungen), bilanz: obj(f0.bilanz) };
@@ -63,7 +67,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     const b = obj(netz.bilanz[id]);
     const outfit = settings.antje && typeof settings.outfit === "string" && /^[a-z0-9-]{1,40}$/.test(settings.outfit) && obj(settings.sammlung)[`outfit:${settings.outfit}`] ? settings.outfit : null;
     const avatar = avatarVon(settings);
-    return { id, name: name(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}), ...(avatar ? { avatar } : {}) };
+    return { id, name: name(id), beruf: beruf(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}), ...(avatar ? { avatar } : {}) };
   };
   // Ganze Profilseite, nur für Freunde und einen selbst
   const profilSeite = (k, id) => {
@@ -188,16 +192,17 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     beenden(s, siegerVon(s.ergebnisse), da);
   };
 
-  const bank = () => aufgaben();
+  const bank = (b = "vt") => bankFuer(aufgaben(), b);
   const anlegen = (art, von, spieler, extra = {}) => {
-    const s = { id: neueId("s"), art, von, spieler, stand: "laeuft", erstellt: uhr().toISOString(), bis: inMs(art === "ko" ? FRIST.ko : FRIST.spiel), ergebnisse: {}, gestartet: {}, ...extra };
-    if (art === "blitzduell") { s.runden = []; s.themen = duellThemen(bank(), { zufall }); if (!s.themen.length) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen"); }
-    else if (art === "rennen") s.fragen = vieleFragen(bank(), 50, { zufall });
-    else if (art === "stimmt") s.fragen = aussagen(bank(), 40, { zufall });
-    else if (art === "leiter") s.fragen = leiterFragen(bank(), { zufall, schwierigkeit });
+    const s = { id: neueId("s"), art, beruf: beruf(von), von, spieler, stand: "laeuft", erstellt: uhr().toISOString(), bis: inMs(art === "ko" ? FRIST.ko : FRIST.spiel), ergebnisse: {}, gestartet: {}, ...extra };
+    const b = bank(s.beruf);
+    if (art === "blitzduell") { s.runden = []; s.themen = duellThemen(b, { zufall }); if (!s.themen.length) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen"); }
+    else if (art === "rennen") s.fragen = vieleFragen(b, 50, { zufall });
+    else if (art === "stimmt") s.fragen = aussagen(b, 40, { zufall });
+    else if (art === "leiter") s.fragen = leiterFragen(b, { zufall, schwierigkeit });
     else if (art === "ko") {
-      const themen = duellThemen(bank(), { n: RUNDEN, zufall });
-      s.fragen = themen.flatMap((lf) => duellFragen(bank(), lf, { n: FRAGEN, zufall }));
+      const themen = duellThemen(b, { n: RUNDEN, zufall });
+      s.fragen = themen.flatMap((lf) => duellFragen(b, lf, { n: FRAGEN, zufall }));
     }
     if (s.fragen && s.fragen.length < 3) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen");
     spiele[s.id] = s;
@@ -209,6 +214,8 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     if (!ids.length) throw fehler(400, "Wähle mindestens eine Person");
     if (ids.length + 1 > max) throw fehler(400, max === 2 ? "Das geht nur zu zweit" : `Höchstens ${max} Personen`);
     if (ids.some((id) => !sindFreunde(k, id) || !konto(id))) throw fehler(403, "Das geht nur mit Freunden");
+    const fremd = ids.filter((id) => beruf(id) !== beruf(k));
+    if (fremd.length) throw fehler(409, `Spiele gehen nur mit Freunden aus deinem Beruf. ${fremd.map(name).join(", ")} ${fremd.length === 1 ? "lernt" : "lernen"} für einen anderen.`);
     return ids;
   };
   const offeneVon = (k) => [...Object.values(spiele).filter((s) => s.von === k && s.stand === "laeuft" && !s.turnier), ...Object.values(turniere).filter((t) => t.von === k && t.stand !== "fertig")].length;
@@ -270,7 +277,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     if (!d || d.konto !== k || d.tun !== "thema") throw fehler(409, "Du bist gerade nicht dran");
     if (!s.themen.includes(lf)) throw fehler(400, "Dieses Thema steht nicht zur Wahl");
     const ohne = new Set(s.runden.flatMap((r) => r.fragen.map((f) => f.id)));
-    s.runden.push({ lf, fragen: duellFragen(bank(), lf, { n: FRAGEN, ohne, zufall }), antworten: {} });
+    s.runden.push({ lf, fragen: duellFragen(bank(s.beruf), lf, { n: FRAGEN, ohne, zufall }), antworten: {} });
     s.themen = [];
     s.bis = inMs(FRIST.spiel);
     sichereSpiele();
@@ -297,7 +304,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
       const r = s.runden[s.runden.length - 1];
       r.antworten[k] = rundeWerten(r.fragen, b.antworten, b.sek);
       const d = dran(s);
-      if (d && d.tun === "thema") s.themen = duellThemen(bank(), { ohne: s.runden.map((x) => x.lf), zufall });
+      if (d && d.tun === "thema") s.themen = duellThemen(bank(s.beruf), { ohne: s.runden.map((x) => x.lf), zufall });
       s.bis = inMs(FRIST.spiel);
       if (d && d.konto !== k) melde("spiel-dran", d.konto, { gegner: name(k), spielname: ARTEN[s.art].name });
     } else {
@@ -326,7 +333,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     const r = t.baum[t.baum.length - 1];
     for (const m of r) {
       if (m.fertig) continue;
-      const s = anlegen("ko", t.von, [m.a, m.b], { turnier: t.id });
+      const s = anlegen("ko", t.von, [m.a, m.b], { turnier: t.id, beruf: t.beruf || "vt" });
       m.spiel = s.id;
       if (t.baum.length > 1) for (const [x, y] of [[m.a, m.b], [m.b, m.a]]) melde("spiel-neu", x, { gegner: name(y), spielname: "Die nächste K.-o.-Runde" });
     }
@@ -359,8 +366,8 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   const turnierNeu = (k, b) => {
     const ids = gegnerPruefen(k, b.gegner, MAX.turnier);
     if (offeneVon(k) >= MAX.offen) throw fehler(429, "Du hast schon viele offene Spiele. Spiel erst ein paar zu Ende.");
-    const t = { id: neueId("t"), von: k, stand: "anmeldung", erstellt: uhr().toISOString(), bis: inMs(FRIST.anmeldung), eingeladen: { [k]: "dabei", ...Object.fromEntries(ids.map((id) => [id, "offen"])) }, baum: [] };
-    if (vieleFragen(bank(), 9, { zufall }).length < 9) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen");
+    const t = { id: neueId("t"), beruf: beruf(k), von: k, stand: "anmeldung", erstellt: uhr().toISOString(), bis: inMs(FRIST.anmeldung), eingeladen: { [k]: "dabei", ...Object.fromEntries(ids.map((id) => [id, "offen"])) }, baum: [] };
+    if (vieleFragen(bank(t.beruf), 9, { zufall }).length < 9) throw fehler(409, "Auf dem Server sind noch zu wenige Auswahlfragen");
     turniere[t.id] = t;
     sichereSpiele();
     for (const id of ids) melde("spiel-neu", id, { gegner: name(k), spielname: "Eine K.-o.-Runde" });
@@ -375,6 +382,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     } else {
       if (t.von === k && tun === "ablehnen") { t.stand = "fertig"; t.sieger = null; t.abgesagt = true; t.ende = uhr().toISOString(); }
       else {
+        if (tun === "annehmen" && beruf(k) !== (t.beruf || "vt")) throw fehler(409, "Diese K.-o.-Runde läuft für einen anderen Beruf");
         t.eingeladen[k] = tun === "annehmen" ? "dabei" : "nein";
         if (!Object.values(t.eingeladen).includes("offen")) turnierStarten(t);
       }
@@ -399,17 +407,24 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   });
 
   // ---- Tages-Challenge und Wort des Tages ----
-  const tagHeute = () => {
-    const { datum } = heute();
-    if (!tage[datum]) {
-      const zuletzt = new Set(Object.values(tage).flatMap((t) => (t.fragen || []).map((f) => f.id)));
-      tage[datum] = { fragen: tagesFragen(bank(), { zufall, ohne: zuletzt }), ergebnisse: {}, wort: {} };
-      sichereSpiele();
-    } else if (!tage[datum].fragen.length && !Object.keys(tage[datum].ergebnisse).length) tage[datum].fragen = tagesFragen(bank(), { zufall }); // Aufgaben kamen erst heute auf den Server
-    return [datum, tage[datum]];
+  // Je Beruf eigene Fragen und Ergebnisse: „vt“ steht direkt am Tag (wie vor 0.18.0), andere unter berufe
+  const tagFuer = (t, b) => (b === "vt" ? t : obj(t.berufe)[b]);
+  const tagHeute = (k) => {
+    const { datum } = heute(), b = beruf(k);
+    const leer = () => ({ fragen: [], ergebnisse: {}, wort: {} });
+    const tag = (tage[datum] = tage[datum] || leer());
+    if (!tagFuer(tag, b)) tag.berufe = { ...obj(tag.berufe), [b]: leer() };
+    const t = tagFuer(tag, b);
+    // Neuer Tag, oder Aufgaben kamen erst heute auf den Server
+    if (!t.fragen.length && !Object.keys(t.ergebnisse).length) {
+      const zuletzt = new Set(Object.values(tage).flatMap((x) => ((tagFuer(x, b) || {}).fragen || []).map((f) => f.id)));
+      t.fragen = tagesFragen(bank(b), { zufall, ohne: zuletzt });
+      if (t.fragen.length) sichereSpiele();
+    }
+    return [datum, t];
   };
   const challenge = (k) => {
-    const [datum, t] = tagHeute();
+    const [datum, t] = tagHeute(k);
     const fr = freundeVon(k);
     const liste = (erg, felder) => (erg[k] ? rangliste(Object.fromEntries([k, ...fr].filter((id) => erg[id]).map((id) => [id, erg[id]]))).map((e) => ({ name: name(e.konto), ich: e.konto === k, ...Object.fromEntries(felder.map((x) => [x, e[x]])) })) : []);
     return {
@@ -420,7 +435,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
   };
   const nurHeute = (b, datum) => { if (b.tag && b.tag !== datum) throw fehler(409, "Der Tag ist vorbei. Heute gibt es neue Aufgaben."); };
   const challengeAntwort = (k, b) => {
-    const [datum, t] = tagHeute();
+    const [datum, t] = tagHeute(k);
     nurHeute(b, datum);
     if (t.ergebnisse[k]) throw fehler(409, "Du hast heute schon mitgemacht");
     if (!t.fragen.length) throw fehler(409, "Heute gibt es noch keine Aufgaben");
@@ -433,7 +448,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     return challenge(k);
   };
   const wortAntwort = (k, b) => {
-    const [datum, t] = tagHeute();
+    const [datum, t] = tagHeute(k);
     nurHeute(b, datum);
     if (t.wort[k]) throw fehler(409, "Du hast heute schon geraten");
     t.wort[k] = werten({ art: "fachwort" }, b);
@@ -489,7 +504,8 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
 
   const live = erstelleLive({
     uhr, name,
-    fragenZiehen: (n, lf) => vieleFragen(bank(), n, { zufall, ...(lf ? { lf } : {}) }),
+    beruf,
+    fragenZiehen: (n, lf, b) => vieleFragen(bank(b), n, { zufall, ...(lf ? { lf } : {}) }),
     fertig: (l) => { if (l.length > 1 && l[0].punkte > 0) zaehle(l.map((x) => x.id), l.filter((x) => x.punkte === l[0].punkte).map((x) => x.id)); },
   });
 
@@ -502,7 +518,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, schwierigkei
     delete netz.bilanz[k];
     for (const t of Object.values(turniere)) if (t.eingeladen[k] && t.stand === "anmeldung") { if (t.von === k) { t.stand = "fertig"; t.abgesagt = true; t.sieger = null; t.ende = uhr().toISOString(); } else t.eingeladen[k] = "nein"; }
     for (const s of Object.values(spiele)) if (s.stand === "laeuft" && s.spieler.includes(k) && !s.ergebnisse[k]) { s.abgelehnt = [...(s.abgelehnt || []), k]; pruefen(s); }
-    for (const t of Object.values(tage)) { delete t.ergebnisse[k]; delete t.wort[k]; }
+    for (const t of Object.values(tage).flatMap((x) => [x, ...Object.values(obj(x.berufe))])) { delete t.ergebnisse[k]; delete t.wort[k]; }
     sichereNetz();
     sichereSpiele();
   };

@@ -204,7 +204,7 @@ export const erstelleMoodle = ({ dir, basisUrl = "", links = () => [], kurse = (
   const stellenLesen = async (konto) => {
     const url = basis();
     if (stellen.url !== url) stellen = { url, kurse: {} };
-    const alle = [...new Set([...kurse()].map(String).filter((k) => /^\d{1,12}$/.test(k)))].slice(0, MAX_KURSE);
+    const alle = [...new Set([...kurse(konto)].map(String).filter((k) => /^\d{1,12}$/.test(k)))].slice(0, MAX_KURSE);
     if (laufend) await laufend;
     const z = zugang(konto), jetzt = Date.now();
     const alt = alle.filter((id) => !(jetzt - (stellen.kurse[id] || { stand: 0 }).stand < FRISCH) && !(jetzt - (versucht.get(`${konto}|${id}`) || 0) < NOCHMAL));
