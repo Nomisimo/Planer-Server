@@ -80,11 +80,11 @@ Statt Name und Passwort können sich alle Konten einer [Zitadel](https://zitadel
 | `OEFFENTLICHE_URL` | Adresse des Servers von außen, z. B. `https://planer.example.org` |
 | `ZITADEL_ORG` | optional: nur Konten dieser Organisation |
 | `ZITADEL_ADMINS` | optional: Zitadel-Nutzer-IDs (Komma), die Admin werden |
-| `ZITADEL_TOKEN_TAGE` | Gültigkeit der Anmeldung, Standard 7 (danach geht es ohne Eingabe neu über Zitadel, solange die Zitadel-Sitzung läuft) |
+| `ZITADEL_TOKEN_TAGE` | Gültigkeit der Anmeldung, Standard 7 (danach neu anmelden; der Knopf reicht, solange die Zitadel-Sitzung läuft) |
 | `ZITADEL_KNOPF` | Text des Anmelde-Knopfs |
 | `ZITADEL_APP_RUECKWEG` | Rücksprung in die Android-App, Standard `dev.pruefungsplaner://anmeldung` |
 
-Ist das gesetzt, leitet `/lernen` ohne Anmeldung direkt zu Zitadel weiter und zeigt einen Knopf zum Anmelden. Das Konto hängt an der festen Zitadel-Nummer und wird beim ersten Mal angelegt. Name und Passwort gehen weiter (`/lernen?passwort`, PC-App). Wer über Zitadel kam, kann in der App ein Passwort setzen (ohne altes) und sich damit auch in der PC-App anmelden.
+Ist das gesetzt, zeigt `/lernen` über der Anmeldung mit Name und Passwort einen Knopf „Mit Zitadel anmelden“. Von selbst leitet der Server nicht zu Zitadel weiter. Konten, die ein Admin in der App anlegt, gibt es in Zitadel nicht; sie melden sich mit Name und Passwort an. Bei der Anmeldung über Zitadel hängt das Konto an der festen Zitadel-Nummer und wird beim ersten Mal angelegt. Wer über Zitadel kam, kann in der App ein Passwort setzen (ohne altes) und sich damit auch in der PC-App anmelden.
 
 **Android-App:** Sie fragt `GET /lernen/app-info` und zeigt dann den Knopf. Er öffnet `/lernen/anmelden?app=<SHA-256 eines Geheimnisses der App>` im Browser; nach der Anmeldung springt `/lernen/callback` mit einem Einmal-Code zurück in die App (`ZITADEL_APP_RUECKWEG?code=…`), und die App tauscht Code und Geheimnis bei `POST /lernen/app-token` gegen ihr Token. Der Code gilt 2 Minuten und nur einmal; wer den Rücksprung abfängt, kann ohne das Geheimnis nichts damit anfangen. In Zitadel ist dafür nichts einzustellen.
 
