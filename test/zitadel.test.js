@@ -114,13 +114,15 @@ test("Zitadel: falscher state, falsche Nonce, fremde Organisation, fremder Clien
   } finally { await u.ende(); }
 });
 
-test("Zitadel: Web-App bekommt das Anmelde-Skript, ohne Zitadel bleibt sie unverändert", async () => {
+test("Zitadel: Web-App bekommt den Anmelde-Knopf ohne Umleitung, ohne Zitadel bleibt sie unverändert", async () => {
   const u = await umgebung({ claims: {} });
   try {
     fs.writeFileSync(path.join(u.dataDir, "lernen", "app.html"), "<!DOCTYPE html><html><head><title>A</title></head><body></body></html>");
     const r = await u.req("/lernen");
     assert.equal(r.status, 200);
-    assert.match(r.body, /<head><script>.*\/lernen\/anmelden/s);
+    assert.match(r.body, /<head><script>.*b\.onclick=function\(\)\{location\.href="\/lernen\/anmelden"\}/s);
+    // nur ein Knopf: ohne Klick geht es nicht zu Zitadel, sonst kämen Konten aus der App nicht hinein
+    assert.equal(r.body.match(/location\b/g).length, 1);
   } finally { await u.ende(); }
   assert.equal(zitadelAusUmgebung({}), null);
   assert.equal(zitadelAusUmgebung({ ZITADEL_ISSUER: "https://a", ZITADEL_CLIENT_ID: "c" }), null);

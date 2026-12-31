@@ -12,11 +12,10 @@
 // POST /lernen/app-token           { code, geheim } → { token, name }; Code gilt 2 Minuten und nur einmal.
 //                                  Wer den Rücksprung abfängt, hat ohne das Geheimnis nichts davon.
 //
-// Die Web-App unter /lernen bekommt ein kleines Skript: ohne Token geht es direkt zu Zitadel
-// (wer dort schon angemeldet ist, merkt nichts), dazu ein Knopf „Mit Zitadel anmelden“.
-// /lernen?passwort zeigt die normale Anmeldung mit Name und Passwort (z. B. wenn Zitadel ausfällt).
-// Name und Passwort gehen weiter, etwa für die PC-App. Wer über Zitadel kam, setzt dafür in der App
-// ein Passwort (ein altes gibt es nicht).
+// Die Web-App unter /lernen zeigt immer zuerst ihre eigene Anmeldung mit Name und Passwort. Ein kleines Skript
+// setzt darunter den Knopf „Mit Zitadel anmelden“, von selbst leitet nichts zu Zitadel weiter.
+// So kommen auch Konten hinein, die ein Admin in der App angelegt hat und die es in Zitadel nicht gibt.
+// Wer über Zitadel kam, kann in der App zusätzlich ein Passwort setzen (ein altes gibt es nicht).
 import crypto from "node:crypto";
 
 const MERKZETTEL_SEK = 1800;
@@ -42,17 +41,19 @@ export const zitadelAusUmgebung = (env = process.env) => {
   };
 };
 
-// Läuft vor der App: Token fehlt -> einmal (höchstens alle 60 s) zu Zitadel. Knopf, solange kein Token da ist.
-const kopfSkript = (knopf) => `<script>(function(){var T="pruefungsplaner:token",S=sessionStorage,L=localStorage;
-try{if(/[?&]passwort(=|&|$)/.test(location.search))S.setItem("pp-passwort","1");
-if(!L.getItem(T)&&!S.getItem("pp-passwort")&&navigator.onLine!==false){var z=+S.getItem("pp-zitadel")||0;
-if(Date.now()-z>60000){S.setItem("pp-zitadel",String(Date.now()));location.replace("/lernen/anmelden");return}}}catch(e){}
-document.addEventListener("DOMContentLoaded",function(){var a=document.createElement("a");a.href="/lernen/anmelden";
-a.textContent=${JSON.stringify(knopf)};a.style.cssText="position:fixed;z-index:2147483647;left:50%;transform:translateX(-50%);"+
-"top:calc(env(safe-area-inset-top) + 12px);padding:10px 18px;border-radius:999px;background:#2f6f4e;color:#fff;"+
-"font:600 15px system-ui,sans-serif;text-decoration:none;box-shadow:0 4px 16px rgba(0,0,0,.35);display:none";
-document.body.appendChild(a);var f=function(){var t="";try{t=L.getItem(T)}catch(e){}a.style.display=t?"none":"block"};
-f();setInterval(f,1000)})})();</script>`;
+// Knopf direkt unter „Anmelden“ im Formular der App (gleiche Klassen, also gleiche Größe), solange kein Token da ist.
+// Findet er das Formular nach 5 s nicht (andere Fassung der App), schwebt er oben, damit niemand ausgesperrt ist.
+const kopfSkript = (knopf) => `<script>(function(){var T="pruefungsplaner:token",start=Date.now();
+document.addEventListener("DOMContentLoaded",function(){var b=document.createElement("button");b.type="button";b.className="primary big";
+b.textContent=${JSON.stringify(knopf).replace(/</g, "\\u003c")};b.onclick=function(){location.href="/lernen/anmelden"};
+var f=function(){var t="";try{t=localStorage.getItem(T)}catch(e){}
+var n=document.getElementById("login-name"),z=n&&n.form;
+if(t||!z&&Date.now()-start<5000){if(b.parentNode)b.remove();return}
+z=z||document.body;if(b.parentNode===z)return;
+b.style.cssText="background:#2f6f4e;border-color:#2f6f4e;color:#fff;box-shadow:0 4px 0 #1d4531;"+
+(z===document.body?"position:fixed;z-index:2147483647;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 12px)":"");
+z.appendChild(b)};
+f();new MutationObserver(f).observe(document.body,{childList:true,subtree:true});setInterval(f,1000)})})();</script>`;
 
 export const erstelleZitadel = (cfg, { zitadelKonto, holen = fetch }) => {
   const schluessel = crypto.randomBytes(32); // Merkzettel gelten nur bis zum Neustart
@@ -70,7 +71,7 @@ export const erstelleZitadel = (cfg, { zitadelKonto, holen = fetch }) => {
       `max-width:32em;margin:15vh auto;padding:0 1em"><h1 style="font-size:1.3em">${esc(titel)}</h1><p>${text}</p></body></html>`);
   };
   const fehlerSeite = (res, text) => seite(res, 400, "Anmeldung fehlgeschlagen",
-    `${esc(text)}</p><p><a style="color:#9fd6b4" href="/lernen/anmelden">Nochmal versuchen</a> · <a style="color:#9fd6b4" href="/lernen?passwort">Mit Name und Passwort</a>`);
+    `${esc(text)}</p><p><a style="color:#9fd6b4" href="/lernen/anmelden">Nochmal versuchen</a> · <a style="color:#9fd6b4" href="/lernen">Mit Name und Passwort</a>`);
 
   const leseCookie = (req) => {
     for (const teil of String(req.headers.cookie || "").split(/;\s*/)) {
@@ -121,7 +122,7 @@ export const erstelleZitadel = (cfg, { zitadelKonto, holen = fetch }) => {
       d = await r.json();
     } catch (e) {
       console.log(`Zitadel nicht erreichbar: ${e.message}`);
-      return seite(res, 502, "Login-Server nicht erreichbar", `Bitte später nochmal versuchen.</p><p><a style="color:#9fd6b4" href="/lernen?passwort">Mit Name und Passwort anmelden</a>`);
+      return seite(res, 502, "Login-Server nicht erreichbar", `Bitte später nochmal versuchen.</p><p><a style="color:#9fd6b4" href="/lernen">Mit Name und Passwort anmelden</a>`);
     }
 
     // Das id_token kommt direkt über geprüftes TLS vom Login-Server, nicht über den Browser
@@ -152,8 +153,7 @@ export const erstelleZitadel = (cfg, { zitadelKonto, holen = fetch }) => {
     console.log(`Lernen: Anmeldung über Zitadel als „${konto.name}“`);
     // Token in den Speicher der Web-App legen, dann zur App
     seite(res, 200, "Angemeldet", "Weiter zum Prüfungsplaner …",
-      `<script>try{localStorage.setItem("pruefungsplaner:token",${JSON.stringify(token)});localStorage.removeItem("pruefungsplaner:ohne-server");` +
-      `sessionStorage.removeItem("pp-passwort")}catch(e){}location.replace("/lernen")</script>`);
+      `<script>try{localStorage.setItem("pruefungsplaner:token",${JSON.stringify(token)});localStorage.removeItem("pruefungsplaner:ohne-server")}catch(e){}location.replace("/lernen")</script>`);
   };
 
   const appToken = async (req, res, { json, lesen }) => {
