@@ -13,7 +13,7 @@
 //                                  Wer den Rücksprung abfängt, hat ohne das Geheimnis nichts davon.
 //
 // Die Web-App unter /lernen zeigt immer zuerst ihre eigene Anmeldung mit Name und Passwort. Ein kleines Skript
-// setzt darüber den Knopf „Mit Zitadel anmelden“, von selbst leitet nichts zu Zitadel weiter.
+// setzt darunter den Knopf „Mit Zitadel anmelden“, von selbst leitet nichts zu Zitadel weiter.
 // So kommen auch Konten hinein, die ein Admin in der App angelegt hat und die es in Zitadel nicht gibt.
 // Wer über Zitadel kam, kann in der App zusätzlich ein Passwort setzen (ein altes gibt es nicht).
 import crypto from "node:crypto";
@@ -41,14 +41,19 @@ export const zitadelAusUmgebung = (env = process.env) => {
   };
 };
 
-// Knopf über der Anmeldung der App, solange kein Token da ist
-const kopfSkript = (knopf) => `<script>(function(){var T="pruefungsplaner:token",L=localStorage;
-document.addEventListener("DOMContentLoaded",function(){var a=document.createElement("a");a.href="/lernen/anmelden";
-a.textContent=${JSON.stringify(knopf)};a.style.cssText="position:fixed;z-index:2147483647;left:50%;transform:translateX(-50%);"+
-"top:calc(env(safe-area-inset-top) + 12px);padding:10px 18px;border-radius:999px;background:#2f6f4e;color:#fff;"+
-"font:600 15px system-ui,sans-serif;text-decoration:none;box-shadow:0 4px 16px rgba(0,0,0,.35);display:none";
-document.body.appendChild(a);var f=function(){var t="";try{t=L.getItem(T)}catch(e){}a.style.display=t?"none":"block"};
-f();setInterval(f,1000)})})();</script>`;
+// Knopf direkt unter „Anmelden“ im Formular der App (gleiche Klassen, also gleiche Größe), solange kein Token da ist.
+// Findet er das Formular nach 5 s nicht (andere Fassung der App), schwebt er oben, damit niemand ausgesperrt ist.
+const kopfSkript = (knopf) => `<script>(function(){var T="pruefungsplaner:token",start=Date.now();
+document.addEventListener("DOMContentLoaded",function(){var b=document.createElement("button");b.type="button";b.className="primary big";
+b.textContent=${JSON.stringify(knopf).replace(/</g, "\\u003c")};b.onclick=function(){location.href="/lernen/anmelden"};
+var f=function(){var t="";try{t=localStorage.getItem(T)}catch(e){}
+var n=document.getElementById("login-name"),z=n&&n.form;
+if(t||!z&&Date.now()-start<5000){if(b.parentNode)b.remove();return}
+z=z||document.body;if(b.parentNode===z)return;
+b.style.cssText="background:#2f6f4e;border-color:#2f6f4e;color:#fff;box-shadow:0 4px 0 #1d4531;"+
+(z===document.body?"position:fixed;z-index:2147483647;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 12px)":"");
+z.appendChild(b)};
+f();new MutationObserver(f).observe(document.body,{childList:true,subtree:true});setInterval(f,1000)})})();</script>`;
 
 export const erstelleZitadel = (cfg, { zitadelKonto, holen = fetch }) => {
   const schluessel = crypto.randomBytes(32); // Merkzettel gelten nur bis zum Neustart

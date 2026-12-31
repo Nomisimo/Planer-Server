@@ -120,9 +120,9 @@ test("Zitadel: Web-App bekommt den Anmelde-Knopf ohne Umleitung, ohne Zitadel bl
     fs.writeFileSync(path.join(u.dataDir, "lernen", "app.html"), "<!DOCTYPE html><html><head><title>A</title></head><body></body></html>");
     const r = await u.req("/lernen");
     assert.equal(r.status, 200);
-    assert.match(r.body, /<head><script>.*a\.href="\/lernen\/anmelden"/s);
+    assert.match(r.body, /<head><script>.*b\.onclick=function\(\)\{location\.href="\/lernen\/anmelden"\}/s);
     // nur ein Knopf: ohne Klick geht es nicht zu Zitadel, sonst kämen Konten aus der App nicht hinein
-    assert.doesNotMatch(r.body, /location\.(replace|assign|href)/);
+    assert.equal(r.body.match(/location\b/g).length, 1);
   } finally { await u.ende(); }
   assert.equal(zitadelAusUmgebung({}), null);
   assert.equal(zitadelAusUmgebung({ ZITADEL_ISSUER: "https://a", ZITADEL_CLIENT_ID: "c" }), null);
