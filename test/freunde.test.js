@@ -7,7 +7,7 @@ import { starteServer } from "../src/server.js";
 import { erstelleFreunde } from "../src/freunde/index.js";
 import { LIVE } from "../src/freunde/live.js";
 import { werten, ersteRunde, naechsteRunde, siegerVon } from "../src/freunde/regeln.js";
-import { schnell, tagesFragen, leiterFragen, duellThemen, aussagen } from "../src/freunde/aufgaben.js";
+import { schnell, tagesFragen, leiterFragen, duellThemen, aussagen, bereichVon } from "../src/freunde/aufgaben.js";
 import { erstelleMitteilungen } from "../src/mitteilungen/index.js";
 import { pruefeZiel } from "../src/mitteilungen/kanaele/webpush.js";
 
@@ -290,19 +290,27 @@ test("Tages-Challenge und Wort des Tages: für alle gleich, ein Versuch, am näc
   assert.ok(!morgen.fragen.some((f) => schon.has(f.id)), "nicht gleich wieder dieselben");
 });
 
-test("Berufe: Freundschaft geht überall, Spiele nur im selben Beruf und mit dessen Aufgaben", async () => {
-  const but = ["but2", "but3", "but5"].flatMap((lf) => Array.from({ length: 10 }, (_, i) => mc(i, lf)));
-  const u = aufbau({ bank: { ...BANK, ...Object.fromEntries(but.map((a) => [a.id, a])) } });
+// Zwei Berufe: Anna und Dana lernen Veranstaltungstechnik, Ben und Cem Bild und Ton
+const THEMEN = { lf8: "Mikrofone und Funk", lf5: "Lichtgestaltung", lf6: "Netzwerk", but2: "Mikrofone und Mischpulte", but6: "Lichtrichtungen und Filter", but4: "Netzwerkkonfiguration" };
+const zweiBerufe = async () => {
+  const mehr = Object.entries(THEMEN).flatMap(([lf, topic]) => Array.from({ length: 12 }, (_, i) => mc(i, lf, { topic, niveau: 1 + (i % 3) })));
+  const nurVt = [mc(1, "wiso"), mc(1, "lf2", { id: "netz", topic: "Schutzmaßnahmen", q: "Wofür steht das T in TN-S?" })];
+  const bank = { ...BANK, ...Object.fromEntries([...mehr, ...nurVt, ...Array.from({ length: 12 }, (_, i) => mc(i, "butwiso"))].map((a) => [a.id, a])) };
+  const u = aufbau({ bank });
   for (const id of ["k2", "k3"]) u.lern[id] = { settings: { beruf: "but" }, lists: {} };
-  await u.freunde("k1", "k2");
-  await u.freunde("k2", "k3");
-  assert.deepEqual((await u.ruf("k1", "GET", "freunde")).freunde.map((x) => [x.name, x.beruf]), [["Ben", "but"]]);
-  assert.equal((await u.ruf("k1", "GET", "freunde/scoreboard")).liste.length, 2);
-  await assert.rejects(u.ruf("k1", "POST", "spiele", { art: "rennen", gegner: ["k2"] }), (e) => status(409)(e) && /Ben lernt für einen anderen/.test(e.message));
-  await assert.rejects(u.ruf("k1", "POST", "turniere", { gegner: ["k2"] }), status(409));
-  const nurBut = (l) => l.length > 0 && l.every((f) => f.lf.startsWith("but"));
+  for (const [a, b] of [["k1", "k2"], ["k2", "k3"], ["k1", "k3"], ["k1", "k4"]]) await u.freunde(a, b);
+  return { ...u, bank };
+};
+const nurBut = (l) => l.length > 0 && l.every((f) => f.lf.startsWith("but"));
+
+test("Berufe: im selben Beruf nur dessen Aufgaben, Tages-Challenge je Beruf", async () => {
+  const u = await zweiBerufe();
+  const f = await u.ruf("k1", "GET", "freunde");
+  assert.equal(f.gemischt, true);
+  assert.deepEqual(f.freunde.map((x) => [x.name, x.beruf]), [["Ben", "but"], ["Cem", "but"], ["Dana", "vt"]]);
   for (const art of ["rennen", "stimmt", "leiter"]) {
     const s = await u.ruf("k2", "POST", "spiele", { art, gegner: ["k3"] });
+    assert.equal(s.gemischt, undefined);
     assert.ok(nurBut((await u.ruf("k3", "POST", `spiele/${s.id}/start`)).fragen), art);
   }
   const d = await u.ruf("k2", "POST", "spiele", { art: "blitzduell", gegner: ["k3"] });
@@ -311,20 +319,9 @@ test("Berufe: Freundschaft geht überall, Spiele nur im selben Beruf und mit des
   u.lern.k2.settings.beruf = "vt";
   assert.ok(nurBut((await u.ruf("k2", "POST", `spiele/${d.id}/thema`, { lf: d.themen[0] })).fragen));
   u.lern.k2.settings.beruf = "but";
-  // Einladung zur K.-o.-Runde, danach Wechsel: Mitmachen geht nicht mehr, Absagen schon
-  const t = await u.ruf("k2", "POST", "turniere", { gegner: ["k3"] });
-  u.lern.k3.settings.beruf = "vt";
-  await assert.rejects(u.ruf("k3", "POST", `turniere/${t.id}/annehmen`, {}), status(409));
-  assert.equal((await u.ruf("k3", "POST", `turniere/${t.id}/ablehnen`, {})).ich, "nein");
-  u.lern.k3.settings.beruf = "but";
-  // Live-Quiz: nur der eigene Beruf kommt rein
-  const q = await u.ruf("k2", "POST", "live", {});
-  await assert.rejects(u.ruf("k1", "POST", `live/${q.code}/beitreten`), status(409));
-  assert.equal((await u.ruf("k3", "POST", `live/${q.code}/beitreten`)).spieler.length, 2);
-  // Tages-Challenge je Beruf, Ergebnisse stehen nicht beieinander
   const vt = await u.ruf("k1", "GET", "challenge"), bt = await u.ruf("k2", "GET", "challenge");
-  assert.ok(vt.fragen.every((f) => !f.lf.startsWith("but")) && nurBut(bt.fragen));
-  await u.ruf("k2", "POST", "challenge", { antworten: bt.fragen.map((f) => f.a), sek: 9 });
+  assert.ok(vt.fragen.every((x) => !x.lf.startsWith("but")) && nurBut(bt.fragen));
+  await u.ruf("k2", "POST", "challenge", { antworten: bt.fragen.map((x) => x.a), sek: 9 });
   await u.ruf("k2", "POST", "challenge/wort", { geschafft: true, versuche: 2 });
   assert.equal((await u.ruf("k1", "GET", "challenge")).freundeFertig, 0);
   assert.equal((await u.ruf("k3", "GET", "challenge")).freundeFertig, 1);
@@ -332,6 +329,94 @@ test("Berufe: Freundschaft geht überall, Spiele nur im selben Beruf und mit des
   assert.equal((await u.ruf("k2", "GET", "challenge")).ich.punkte, 5);
   u.loesche("k2");
   assert.equal((await u.ruf("k3", "GET", "challenge")).teilnehmer, 0);
+});
+
+test("Zwischen Berufen: gleiche Fragen nur aus gemeinsamer Technik, aus jedem Beruf etwa gleich viele", async () => {
+  const u = await zweiBerufe();
+  const gemeinsam = (l) => {
+    assert.ok(l.length > 0 && l.every((x) => ["Ton", "Licht", "Netzwerk"].includes(x.lf) && THEMEN[u.bank[x.id].lf] === x.topic), JSON.stringify(l.map((x) => x.id)));
+    const but = l.filter((x) => u.bank[x.id].lf.startsWith("but")).length;
+    assert.ok(Math.abs(but - (l.length - but)) <= 3, `${but} von ${l.length} aus Bild und Ton`);
+  };
+  // Blitzduell: Bereiche statt Lernfelder, beide bekommen dasselbe
+  const d = await u.ruf("k1", "POST", "spiele", { art: "blitzduell", gegner: ["k2"] });
+  assert.equal(d.gemischt, true);
+  assert.deepEqual([...d.themen].sort(), ["Licht", "Netzwerk", "Ton"]);
+  const r1 = await u.ruf("k1", "POST", `spiele/${d.id}/thema`, { lf: "Ton" });
+  assert.equal(r1.fragen.length, 3);
+  gemeinsam(r1.fragen);
+  await spielen(u, "k1", d.id, 3);
+  u.lern.k2.settings.beruf = "vt"; // Wechsel mitten im Spiel
+  assert.deepEqual((await u.ruf("k2", "POST", `spiele/${d.id}/start`)).fragen, r1.fragen);
+  let z = await spielen(u, "k2", d.id, 1);
+  u.lern.k2.settings.beruf = "but";
+  assert.notEqual(z.themen[0], "Ton");
+  for (const [a, b] of [["k2", "k1"], ["k1", "k2"]]) {
+    z = await u.ruf(a, "GET", `spiele/${d.id}`);
+    await u.ruf(a, "POST", `spiele/${d.id}/thema`, { lf: z.themen[0] });
+    await spielen(u, a, d.id, 2); z = await spielen(u, b, d.id, 2);
+  }
+  assert.deepEqual([z.stand, z.spieler[0].sieger], ["fertig", true]);
+  // K.-o.-Runde: Jede Paarung richtet sich nach den beiden. Es zählt der Beruf bei der Zusage.
+  const t = await u.ruf("k1", "POST", "turniere", { gegner: ["k2"] });
+  const los = await u.ruf("k2", "POST", `turniere/${t.id}/annehmen`, {});
+  const ko = await u.ruf("k2", "POST", `spiele/${los.baum[0][0].spiel}/start`);
+  assert.equal(ko.fragen.length, 9);
+  gemeinsam(ko.fragen);
+  const gleich = await u.ruf("k2", "POST", "turniere", { gegner: ["k3"] });
+  const g = await u.ruf("k3", "POST", `turniere/${gleich.id}/annehmen`, {});
+  assert.ok(nurBut((await u.ruf("k3", "POST", `spiele/${g.baum[0][0].spiel}/start`)).fragen));
+  // Live-Quiz: Fragen stehen erst beim Start fest
+  const q = await u.ruf("k1", "POST", "live", {});
+  assert.equal(q.gemischt, undefined);
+  assert.equal((await u.ruf("k2", "POST", `live/${q.code}/beitreten`)).gemischt, true);
+  const gesehen = [];
+  let s = await u.ruf("k1", "POST", `live/${q.code}/starten`);
+  while (s.phase !== "ende") {
+    if (s.phase === "frage") gesehen.push(s.frage);
+    u.vor((LIVE.bereit + LIVE.sek) / 3600); await u.ruf("k1", "GET", `live/${q.code}`);
+    u.vor(LIVE.loesung / 3600); s = await u.ruf("k1", "GET", `live/${q.code}`);
+  }
+  assert.equal(gesehen.length, 10);
+  gemeinsam(gesehen);
+  // Gemeinsamer Bereich geht für alle, ein Lernfeld nur im eigenen Beruf
+  const ton = await u.ruf("k2", "POST", "live", { lf: "Ton" });
+  await u.ruf("k1", "POST", `live/${ton.code}/beitreten`);
+  assert.equal((await u.ruf("k2", "POST", `live/${ton.code}/starten`)).frage.lf, "Ton");
+  const lf = await u.ruf("k1", "POST", "live", { lf: "lf1" });
+  await assert.rejects(u.ruf("k2", "POST", `live/${lf.code}/beitreten`), status(409));
+  assert.equal((await u.ruf("k4", "POST", `live/${lf.code}/beitreten`)).spieler.length, 2);
+  // Netzsysteme lernt nur die Veranstaltungstechnik, WiSo zählt nicht als Technik
+  assert.equal(bereichVon(u.bank.netz), undefined);
+  assert.equal(bereichVon(u.bank["mwiso-1"]), undefined);
+});
+
+test("Zwischen Berufen: eigene Fragen, an jeder Stelle gleich schwer, gewertet wird die eigene Liste", async () => {
+  const u = await zweiBerufe();
+  for (const art of ["rennen", "stimmt", "leiter"]) {
+    const s = await u.ruf("k1", "POST", "spiele", { art, gegner: ["k2", "k4"] });
+    const [a, b, c] = [await u.ruf("k1", "POST", `spiele/${s.id}/start`), await u.ruf("k2", "POST", `spiele/${s.id}/start`), await u.ruf("k4", "POST", `spiele/${s.id}/start`)];
+    assert.ok(a.fragen.every((x) => !x.lf.startsWith("but")) && nurBut(b.fragen), art);
+    assert.deepEqual(a.fragen, c.fragen, "gleicher Beruf, gleiche Fragen");
+    assert.ok(a.fragen.length >= 12);
+    const stufen = (x) => x.fragen.map((y) => u.bank[y.id].niveau || 2);
+    assert.deepEqual(stufen(a), stufen(b), art);
+    const richtig = (x) => ({ antworten: x.fragen.map((y) => (art === "stimmt" ? y.stimmt : y.a)), sek: 9 });
+    await u.ruf("k1", "POST", `spiele/${s.id}/antworten`, art === "stimmt" ? { antworten: a.fragen.map((y) => !y.stimmt) } : { antworten: ["falsch"], sek: 5 });
+    await u.ruf("k4", "POST", `spiele/${s.id}/ablehnen`);
+    const e = await u.ruf("k2", "POST", `spiele/${s.id}/antworten`, richtig(b));
+    assert.equal(e.spieler.find((p) => p.ich).ergebnis.richtig, b.fragen.length, art);
+    assert.deepEqual([e.stand, e.spieler.find((p) => p.ich).sieger], ["fertig", true]);
+  }
+  const w = await u.ruf("k1", "POST", "spiele", { art: "fachwort", gegner: ["k2"] });
+  assert.equal((await u.ruf("k2", "POST", `spiele/${w.id}/start`)).spiel.gemischt, true);
+  // Fehlen einem Beruf die Aufgaben, entsteht kein halbes Spiel
+  const leer = aufbau();
+  leer.lern.k2 = { settings: { beruf: "but" }, lists: {} };
+  await leer.freunde("k1", "k2");
+  for (const art of ["rennen", "stimmt", "leiter", "blitzduell"]) await assert.rejects(leer.ruf("k1", "POST", "spiele", { art, gegner: ["k2"] }), status(409), art);
+  await assert.rejects(leer.ruf("k1", "POST", "turniere", { gegner: ["k2"] }), status(409));
+  assert.equal((await leer.ruf("k1", "GET", "spiele")).spiele.length, 0);
 });
 
 test("Live-Quiz: mit Code, gleiche Zeit, Lösung erst danach, schnelle Antworten zählen mehr", async () => {
