@@ -5,7 +5,9 @@ import crypto from "node:crypto";
 export const LIVE = { fragen: 10, sek: 20, bereit: 3, loesung: 7, max: 40, weg: 8, stunden: 2 };
 const fehler = (status, text) => Object.assign(new Error(text), { status });
 
-export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", fertig = () => {} }) => {
+// Welche Berufe mitspielen, steht erst beim Start fest. Dann zieht der Server die Fragen: aus dem einen Beruf
+// oder, wenn verschiedene zusammen spielen, nur aus gemeinsamer Technik. Ein Quiz zu einem Lernfeld bleibt bei dessen Beruf (nurBeruf).
+export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurBeruf = () => null, fertig = () => {} }) => {
   const quiz = new Map();
   const ms = () => uhr().getTime();
 
@@ -39,12 +41,13 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", fert
     return { id, name: name(id), punkte: l.reduce((n, a) => n + ((a && a.punkte) || 0), 0), richtig: l.filter((a) => a && a.ok).length };
   }).sort((x, y) => y.punkte - x.punkte || x.name.localeCompare(y.name, "de"));
 
+  const berufeIn = (q) => [...new Set([...q.spieler.keys()].map(beruf))];
   const ansicht = (q, k) => {
     const ich = q.spieler.get(k);
     const f = q.fragen[q.nr];
     const meine = ich && ich.antworten[q.nr];
     return {
-      code: q.code, phase: q.phase, jetzt: ms(), ab: q.ab, bis: q.bis, nr: q.nr, von: q.fragen.length, sek: LIVE.sek, lf: q.lf, chef: q.chef === k,
+      code: q.code, phase: q.phase, jetzt: ms(), ab: q.ab, bis: q.bis, nr: q.nr, von: q.fragen.length, sek: LIVE.sek, lf: q.lf, chef: q.chef === k, ...((q.phase === "warten" ? berufeIn(q).length > 1 : q.gemischt) ? { gemischt: true } : {}),
       spieler: rang(q).map(({ id, ...s }) => ({ ...s, ich: id === k, geantwortet: !!q.spieler.get(id).antworten[q.nr] })),
       ...(["frage", "loesung"].includes(q.phase) ? { frage: { id: f.id, lf: f.lf, topic: f.topic, q: f.q, optionen: f.optionen, ...(q.phase === "loesung" ? { a: f.a } : {}) } } : {}),
       ...(meine ? { antwort: q.phase === "loesung" ? meine : { a: meine.a } } : {}),
@@ -55,11 +58,11 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", fert
   const erstellen = (k, { lf } = {}) => {
     aufraeumen();
     for (const [c, q] of quiz) if (q.chef === k && q.phase === "warten") quiz.delete(c);
-    const fragen = fragenZiehen(LIVE.fragen, lf, beruf(k));
+    const fragen = fragenZiehen(LIVE.fragen, lf, [beruf(k)]);
     if (fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
     let code;
     do code = String(crypto.randomInt(10000, 100000)); while (quiz.has(code));
-    const q = { code, chef: k, beruf: beruf(k), lf: lf || null, erstellt: ms(), fragen, phase: "warten", nr: -1, ab: 0, bis: 0, spieler: new Map() };
+    const q = { code, chef: k, lf: lf || null, erstellt: ms(), fragen, phase: "warten", nr: -1, ab: 0, bis: 0, spieler: new Map() };
     quiz.set(code, q);
     return beitreten(code, k);
   };
@@ -67,7 +70,8 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", fert
     const q = finde(code);
     weiter(q);
     if (!q.spieler.has(k)) {
-      if (beruf(k) !== q.beruf) throw fehler(409, "Dieses Quiz läuft für einen anderen Beruf");
+      const nur = nurBeruf(q.lf);
+      if (nur && beruf(k) !== nur) throw fehler(409, "Dieses Quiz geht um ein Lernfeld aus einem anderen Beruf. Mit „Alle Themen“ könnt ihr zusammen spielen.");
       if (q.phase !== "warten") throw fehler(409, "Das Quiz läuft schon");
       if (q.spieler.size >= LIVE.max) throw fehler(409, `Höchstens ${LIVE.max} Personen`);
       q.spieler.set(k, { antworten: [], zuletzt: ms() });
@@ -88,6 +92,11 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", fert
     if (q.chef !== k) throw fehler(403, "Nur wer das Quiz erstellt hat, startet es");
     if (q.phase !== "warten") return ansicht(q, k);
     if (q.spieler.size < 2) throw fehler(409, "Es braucht mindestens zwei Personen");
+    const berufe = berufeIn(q);
+    const fragen = fragenZiehen(LIVE.fragen, q.lf, berufe);
+    if (fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
+    q.fragen = fragen;
+    q.gemischt = berufe.length > 1;
     frageStarten(q, 0, ms());
     return ansicht(q, k);
   };

@@ -125,15 +125,16 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 
 ### Freunde, Scoreboard und Spiele
 
-Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgaben, bei Spielen gegeneinander bekommen alle dieselben. Tag und Woche gelten für alle in `Europe/Berlin`.
+Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgaben, bei Spielen im selben Beruf bekommen alle dieselben. Tag und Woche gelten für alle in `Europe/Berlin`.
 
+- Spielen verschiedene Berufe zusammen: Im Blitzduell, in der K.-o.-Runde und im Live-Quiz bekommen alle dieselben Fragen, nur aus Technik, die alle lernen (Ton, Licht, Kamera und Video, Netzwerk, Elektrotechnik, Liste `GEMEINSAM` in `src/freunde/aufgaben.js`). Bei Letzter im Rennen, Stimmt das? und Karriereleiter kommen die Fragen aus dem eigenen Beruf, für alle gleich schwer. Die Tages-Challenge hat jeder Beruf für sich.
 - `DATA_DIR/lernen/freunde.json`: Freundschaften, Anfragen, Zustimmungen (`global`, `suchbar`, `zeigen`) und gewonnene Spiele. Steht in der Sicherung.
 - `DATA_DIR/lernen/spiele.json`: laufende Spiele, K.-o.-Runden und die Tages-Challenge. Beendete Spiele verschwinden nach 14 Tagen. Nicht in der Sicherung. Das Live-Quiz liegt nur im Speicher.
 - Freunde sehen Name, Outfit, Serie, Wochenpunkte, Tagesziel und Spielergebnisse. Sonst verlässt nichts aus dem Lernstand das Konto.
 
 | Weg | Zweck |
 |---|---|
-| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen }` |
+| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen, gemischt }`. `gemischt: true`: Dieser Server kann Spiele zwischen Berufen |
 | `GET …/freunde/suche?q=` | Namen ab drei Buchstaben, höchstens 10 Treffer, nur wer gefunden werden will |
 | `POST …/freunde/anfragen` | `{ konto }`. Hat die Person schon gefragt, sind beide gleich befreundet |
 | `POST/DELETE …/freunde/anfragen/:konto` | `{ annehmen }` beantworten, eigene zurückziehen |
