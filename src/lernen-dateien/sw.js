@@ -1,5 +1,7 @@
 // Service Worker der Prüfungsplaner-Web-App (/lernen): merkt sich die App,
-// damit sie auch ohne Netz startet. Erst Netz (immer die neueste Fassung), ohne Netz der gespeicherte Stand.
+// damit sie sofort und auch ohne Netz startet. Beim Öffnen kommt die gespeicherte Fassung, im Hintergrund fragt er
+// nach einer neuen. Gibt es eine, meldet er das der App ({ art: "app-neu" }), spätestens beim nächsten Öffnen gilt sie.
+// Beim Neuladen und für Manifest und Symbole: erst Netz, ohne Netz der gespeicherte Stand.
 // Die Schnittstelle /api/... läuft nie über den Cache: den Lernstand hält die App selbst zwischengespeichert.
 const CACHE = "pruefungsplaner-v1";
 const APP = "/lernen";
@@ -16,10 +18,32 @@ self.addEventListener("activate", (e) => {
 
 const mitFrist = (p, ms) => new Promise((ok, nein) => { const t = setTimeout(() => nein(new Error("Zeitüberschreitung")), ms); p.then((r) => (clearTimeout(t), ok(r)), (f) => (clearTimeout(t), nein(f))); });
 
+// Nur eine echte App-Seite merken, keine Fehler- oder Anmeldeseite eines Proxys
+const istApp = (r) => r.ok && !r.redirected && /^text\/html/i.test(r.headers.get("content-type") || "");
+
+// Gespeicherte App mit dem Server vergleichen: Unverändert antwortet er mit 304 und ohne Inhalt.
+const nachsehen = async (alt) => {
+  const etag = alt && alt.headers.get("etag");
+  const r = await fetch(APP, { cache: "no-store", headers: etag ? { "If-None-Match": etag } : {} });
+  if (r.status === 304 || !istApp(r)) return;
+  await (await caches.open(CACHE)).put(APP, r.clone());
+  // Ohne ETag (Fassung von einem älteren Server) lässt sich nicht sagen, ob sie neu ist
+  if (!etag || etag === r.headers.get("etag")) return;
+  for (const c of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) c.postMessage({ art: "app-neu" });
+};
+
 self.addEventListener("fetch", (e) => {
   const req = e.request;
-  if (req.method !== "GET") return;
   const u = new URL(req.url);
+  // Ein Admin hat eine neue Web-App eingespielt: gespeicherte Fassung weg, damit „Neu laden“ sie holt
+  if (["POST", "PUT"].includes(req.method) && u.origin === location.origin && /^\/api\/lernen\/app(\/|$)/.test(u.pathname)) {
+    e.respondWith(fetch(req).then(async (r) => {
+      if (r.ok) await caches.open(CACHE).then((c) => c.delete(APP)).catch(() => {});
+      return r;
+    }));
+    return;
+  }
+  if (req.method !== "GET") return;
   // Schriften von Google: einmal laden, dann aus dem Cache
   if (u.hostname === "fonts.googleapis.com" || u.hostname === "fonts.gstatic.com") {
     e.respondWith(caches.open(CACHE).then((c) => c.match(req).then((hit) => hit || fetch(req).then((r) => (c.put(req, r.clone()), r)))).catch(() => fetch(req)));
@@ -28,14 +52,17 @@ self.addEventListener("fetch", (e) => {
   if (u.origin !== location.origin) return;
   const pfad = u.pathname.replace(/\/$/, "");
   if (!DATEIEN.includes(pfad)) return;
-  e.respondWith(
+  const ausNetz = () =>
     mitFrist(fetch(req), 6000)
       .then((r) => {
-        if (r.ok) { const k = r.clone(); caches.open(CACHE).then((c) => c.put(pfad, k)); }
+        if (pfad === APP ? istApp(r) : r.ok) { const k = r.clone(); caches.open(CACHE).then((c) => c.put(pfad, k)); }
         return r;
       })
-      .catch(() => caches.match(pfad).then((hit) => hit || Response.error())),
-  );
+      .catch(() => caches.match(pfad).then((hit) => hit || Response.error()));
+  if (pfad !== APP || req.cache === "reload" || req.cache === "no-cache") return e.respondWith(ausNetz());
+  const gespeichert = caches.match(APP).catch(() => undefined);
+  e.respondWith(gespeichert.then((hit) => hit || ausNetz()));
+  e.waitUntil(gespeichert.then((hit) => hit && nachsehen(hit)).catch(() => {}));
 });
 
 // Mitteilungen (Web Push): immer eine Mitteilung zeigen, sonst sperrt der Browser den Empfang.
