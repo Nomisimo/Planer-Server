@@ -75,6 +75,12 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     const avatar = avatarVon(settings);
     return { id, name: name(id), beruf: beruf(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}), ...(avatar ? { avatar } : {}) };
   };
+  // Nur das Aussehen, für Spiele. Sehen nur Freunde, alle anderen bekommen in der App die Standard-Antje.
+  const bild = (k, id) => {
+    if (id !== k && !sindFreunde(k, id)) return {};
+    const { avatar, outfit } = profil(id);
+    return { ...(avatar ? { avatar } : {}), ...(outfit ? { outfit } : {}) };
+  };
   // Ganze Profilseite, nur für Freunde und einen selbst
   const profilSeite = (k, id) => {
     if (!konto(id) || (id !== k && !sindFreunde(k, id))) throw fehler(404, "Person nicht gefunden");
@@ -281,7 +287,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       id: s.id, art: s.art, name: ARTEN[s.art].name, stand: s.stand, von: name(s.von), vonMir: s.von === k, bis: s.bis, erstellt: s.erstellt, ...(s.ende ? { ende: s.ende } : {}),
       dran: binDran(s, k), ...(d && d.konto === k ? { tun: d.tun, ...(d.tun === "thema" ? { themen: s.themen } : {}) } : {}),
       ...(s.turnier ? { turnier: s.turnier } : {}), ...(s.gemischt ? { gemischt: true } : {}),
-      spieler: s.spieler.map((id) => ({ name: name(id), ich: id === k, gespielt: s.art === "blitzduell" ? s.runden.some((r) => r.antworten[id]) : !!s.ergebnisse[id], abgelehnt: abgelehnt(s, id), sieger: (s.sieger || []).includes(id), ...(erg(id) ? { ergebnis: erg(id) } : {}) })),
+      spieler: s.spieler.map((id) => ({ name: name(id), ich: id === k, gespielt: s.art === "blitzduell" ? s.runden.some((r) => r.antworten[id]) : !!s.ergebnisse[id], abgelehnt: abgelehnt(s, id), sieger: (s.sieger || []).includes(id), ...bild(k, id), ...(erg(id) ? { ergebnis: erg(id) } : {}) })),
       ...(s.art === "blitzduell" ? {
         runden: s.runden.map((r, i) => ({ lf: r.lf, gewaehlt: waehlt(s, i) === k, ich: (r.antworten[k] || []).map((a) => a.ok), gegner: r.antworten[k] || fertig ? (r.antworten[s.spieler.find((x) => x !== k)] || []).map((a) => a.ok) : [] })),
       } : {}),
@@ -547,12 +553,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       if (lf || berufe.length > 1) return gemeinsameFragen(aufgaben(), berufe, n, { zufall, ohne, ...(lf ? { bereich: lf } : {}) });
       return vieleFragen(bank(berufe[0]), n, { zufall, ohne });
     },
-    // Für das Siegertreppchen. Aussehen sehen nur Freunde, alle anderen bekommen in der App die Standard-Antje.
-    bild: (k, id) => {
-      if (id !== k && !sindFreunde(k, id)) return {};
-      const { avatar, outfit } = profil(id);
-      return { ...(avatar ? { avatar } : {}), ...(outfit ? { outfit } : {}) };
-    },
+    bild, // für das Siegertreppchen
     berufVon: (lf) => (lf && !istBereich(lf) ? berufVonLf(lf) : null),
     darf: darfBeruf,
     fertig: (l) => { if (l.length > 1 && l[0].punkte > 0) zaehle(l.map((x) => x.id), l.filter((x) => x.punkte === l[0].punkte).map((x) => x.id)); },

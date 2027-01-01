@@ -648,3 +648,15 @@ test("Über HTTP: Anmeldung nötig, Zahl in /stand, Freundschaften ziehen mit de
     assert.equal((await ruf(a, "GET", "freunde", momo)).body.freunde.length, 0);
   } finally { await Promise.all([a.stop(), b.stop()]); }
 });
+
+test("Spiele: Aussehen für den Duell-Bildschirm nur unter Freunden", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  await u.freunde("k1", "k3");
+  const avatar = { fell: "blau" };
+  for (const k of ["k1", "k2", "k3"]) u.lern[k] = { settings: { avatar }, lists: {} };
+  const s = await u.ruf("k1", "POST", "spiele", { art: "rennen", gegner: ["k2", "k3"] });
+  const bei = async (k) => Object.fromEntries((await u.ruf(k, "POST", `spiele/${s.id}/start`)).spiel.spieler.map((p) => [p.name, p.avatar]));
+  assert.deepEqual(await bei("k1"), { Anna: avatar, Ben: avatar, Cem: avatar });
+  assert.deepEqual(await bei("k2"), { Anna: avatar, Ben: avatar, Cem: undefined });
+});
