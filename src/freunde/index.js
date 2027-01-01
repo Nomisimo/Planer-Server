@@ -18,9 +18,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { ortszeit, plusTage, tageZwischen, spielstand, serie, zielGeschafft } from "../mitteilungen/fakten.js";
-import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische, gemeinsameFragen, gemeinsameThemen, vieleJeBeruf, aussagenJeBeruf, GEMEINSAM } from "./aufgaben.js";
+import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische, gemeinsameFragen, gemeinsameThemen, vieleJeBeruf, aussagenJeBeruf, fragenZahl, GEMEINSAM } from "./aufgaben.js";
 import { ARTEN, RUNDEN, FRAGEN, SEK, VERSUCHE, werten, rangliste, siegerVon, dran, waehlt, rundeWerten, duellStand, duellSieger, ersteRunde, naechsteRunde } from "./regeln.js";
-import { erstelleLive } from "./live.js";
+import { erstelleLive, LIVE } from "./live.js";
 import { bankFuer, berufVonLf } from "../berufe.js";
 import { avatarVon, lerntage } from "../profil.js";
 
@@ -620,6 +620,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       if (r.length === 3 && m === "POST" && ["annehmen", "ablehnen", "starten"].includes(r[2])) { await body(); return gut(turnierAntwort(turnierMein(r[1], k), k, r[2])); }
     }
     if (r[0] === "live") {
+      if (r.length === 1 && m === "GET") return gut({ anzahl: { min: LIVE.minFragen, max: LIVE.maxFragen, vorgabe: LIVE.fragen }, fragen: fragenZahl(aufgaben(), beruf(k)) });
       if (r.length === 1 && m === "POST") return gut(live.erstellen(k, await body()));
       if (r.length === 2 && m === "GET") return gut(live.stand(r[1], k));
       if (r.length === 3 && m === "POST") {

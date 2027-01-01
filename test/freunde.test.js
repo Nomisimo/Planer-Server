@@ -383,6 +383,13 @@ test("Zwischen Berufen: gleiche Fragen nur aus gemeinsamer Technik, aus jedem Be
   const ton = await u.ruf("k2", "POST", "live", { lf: "Ton" });
   await u.ruf("k1", "POST", `live/${ton.code}/beitreten`);
   assert.equal((await u.ruf("k2", "POST", `live/${ton.code}/starten`)).frage.lf, "Ton");
+  // Im Warteraum steht, wie viele Fragen es mit den Berufen darin werden
+  const voll = (await u.ruf("k1", "GET", "live")).fragen.Ton;
+  const wr = await u.ruf("k1", "POST", "live", { lf: "Ton", anzahl: 50 });
+  assert.ok(wr.von < voll);
+  assert.equal((await u.ruf("k2", "POST", `live/${wr.code}/beitreten`)).von, voll);
+  await u.ruf("k2", "POST", `live/${wr.code}/verlassen`);
+  assert.equal((await u.ruf("k1", "GET", `live/${wr.code}`)).von, wr.von);
   const lf = await u.ruf("k1", "POST", "live", { lf: "lf1" });
   await assert.rejects(u.ruf("k2", "POST", `live/${lf.code}/beitreten`), status(409));
   assert.equal((await u.ruf("k4", "POST", `live/${lf.code}/beitreten`)).spieler.length, 2);
@@ -451,6 +458,36 @@ test("Live-Quiz: mit Code, gleiche Zeit, Lösung erst danach, schnelle Antworten
   assert.equal((await u.ruf("k1", "GET", "freunde")).ich.siege, 1);
   await u.ruf("k1", "GET", `live/${q.code}`);
   assert.equal((await u.ruf("k1", "GET", "freunde")).ich.siege, 1, "nur einmal gezählt");
+});
+
+test("Live-Quiz: Anzahl der Fragen ist einstellbar, so weit der Bestand reicht", async () => {
+  const u = aufbau();
+  const info = await u.ruf("k1", "GET", "live");
+  assert.deepEqual(info.anzahl, { min: 5, max: 50, vorgabe: 10 });
+  assert.deepEqual([info.fragen[""], info.fragen.lf1, info.fragen.lf9], [82, 20, 1]);
+  const von = async (b) => (await u.ruf("k1", "POST", "live", b)).von;
+  assert.equal(await von({}), 10, "ältere App");
+  assert.equal(await von({ anzahl: 30 }), 30);
+  assert.equal(await von({ anzahl: 999 }), 50);
+  assert.equal(await von({ anzahl: 1 }), 5);
+  assert.equal(await von({ anzahl: "30" }), 10);
+  assert.equal(await von({ anzahl: 50, lf: "lf1" }), 20, "mehr gibt es dort nicht");
+  // 50 Fragen laufen ohne Doppelte bis zum Ende, auch wenn lange niemand nachfragt
+  const q = await u.ruf("k1", "POST", "live", { anzahl: 50 });
+  await u.ruf("k2", "POST", `live/${q.code}/beitreten`);
+  let s = await u.ruf("k1", "POST", `live/${q.code}/starten`);
+  const ids = new Set();
+  for (let i = 0; i < 50; i++) {
+    assert.deepEqual([s.phase, s.nr], ["frage", i]);
+    ids.add(s.frage.id);
+    u.vor((LIVE.bereit + LIVE.sek + LIVE.loesung) / 3600); s = await u.ruf("k1", "GET", `live/${q.code}`);
+  }
+  assert.deepEqual([s.phase, ids.size], ["ende", 50]);
+  const r = await u.ruf("k1", "POST", "live", { anzahl: 50 });
+  await u.ruf("k2", "POST", `live/${r.code}/beitreten`);
+  await u.ruf("k1", "POST", `live/${r.code}/starten`);
+  u.vor(1);
+  assert.equal((await u.ruf("k1", "GET", `live/${r.code}`)).phase, "ende");
 });
 
 test("Konto löschen räumt Freundschaften, Spiele und Turniere auf", async () => {

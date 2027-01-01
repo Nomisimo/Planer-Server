@@ -146,7 +146,8 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 | `GET/POST …/spiele` | eigene Spiele, Freunde herausfordern `{ art, gegner: [ids] }` |
 | `POST …/spiele/:id/start`, `/thema`, `/antworten`, `/ablehnen` | Fragen holen, Thema wählen (Blitzduell), Antworten abgeben |
 | `POST …/turniere`, `…/turniere/:id/annehmen`, `/ablehnen`, `/starten` | K.-o.-Runde für 2 bis 8 Personen |
-| `POST …/live`, `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/verlassen` | Live-Quiz mit fünfstelligem Code |
+| `GET …/live` | Live-Quiz: wie viele Fragen einstellbar sind und wie viele es je Lernfeld und Thema gibt |
+| `POST …/live` (`{ lf?, anzahl? }`, 5 bis 50 Fragen, sonst 10), `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/verlassen` | Live-Quiz mit fünfstelligem Code |
 
 ### Mitteilungen (Push)
 

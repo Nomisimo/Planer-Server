@@ -2,8 +2,12 @@
 // Die App fragt jede Sekunde nach dem Stand. Der Ablauf hängt nur an der Uhr des Servers, niemand muss weiterschalten.
 import crypto from "node:crypto";
 
-export const LIVE = { fragen: 10, sek: 20, bereit: 3, loesung: 7, max: 40, weg: 8, stunden: 2 };
+// fragen: Vorgabe, einstellbar von min bis max
+export const LIVE = { fragen: 10, minFragen: 5, maxFragen: 50, sek: 20, bereit: 3, loesung: 7, max: 40, weg: 8, stunden: 2 };
 const fehler = (status, text) => Object.assign(new Error(text), { status });
+
+// So viele Fragen sind gewünscht. Ohne Angabe (App vor 0.25.0) bleibt es bei der Vorgabe.
+const anzahlAus = (n) => (Number.isInteger(n) ? Math.min(LIVE.maxFragen, Math.max(LIVE.minFragen, n)) : LIVE.fragen);
 
 // Welche Berufe mitspielen, steht erst beim Start fest. Dann zieht der Server die Fragen: aus dem einen Beruf
 // oder, wenn verschiedene zusammen spielen, nur aus gemeinsamer Technik. Ein Quiz zu einem Lernfeld bleibt bei dessen Beruf (nurBeruf).
@@ -23,7 +27,7 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurB
 
   // Weiterschalten, falls die Zeit um ist oder alle geantwortet haben, die noch dabei sind
   const weiter = (q) => {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i <= 2 * LIVE.maxFragen; i++) {
       if (q.phase === "frage") {
         const da = [...q.spieler.values()].filter((s) => ms() - s.zuletzt < LIVE.weg * 1000);
         if (ms() >= q.bis) aufloesen(q, q.bis);
@@ -42,12 +46,14 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurB
   }).sort((x, y) => y.punkte - x.punkte || x.name.localeCompare(y.name, "de"));
 
   const berufeIn = (q) => [...new Set([...q.spieler.keys()].map(beruf))];
+  // Im Warteraum zieht jede Änderung an den Berufen neu, damit dort steht, wie viele Fragen es wirklich werden
+  const ziehen = (q) => { q.fragen = fragenZiehen(q.anzahl, q.lf, q.spieler.size ? berufeIn(q) : [beruf(q.chef)]); };
   const ansicht = (q, k) => {
     const ich = q.spieler.get(k);
     const f = q.fragen[q.nr];
     const meine = ich && ich.antworten[q.nr];
     return {
-      code: q.code, phase: q.phase, jetzt: ms(), ab: q.ab, bis: q.bis, nr: q.nr, von: q.fragen.length, sek: LIVE.sek, lf: q.lf, chef: q.chef === k, ...((q.phase === "warten" ? berufeIn(q).length > 1 : q.gemischt) ? { gemischt: true } : {}),
+      code: q.code, phase: q.phase, jetzt: ms(), ab: q.ab, bis: q.bis, nr: q.nr, von: q.fragen.length, anzahl: q.anzahl, sek: LIVE.sek, lf: q.lf, chef: q.chef === k, ...((q.phase === "warten" ? berufeIn(q).length > 1 : q.gemischt) ? { gemischt: true } : {}),
       spieler: rang(q).map(({ id, ...s }) => ({ ...s, ich: id === k, geantwortet: !!q.spieler.get(id).antworten[q.nr] })),
       ...(["frage", "loesung"].includes(q.phase) ? { frage: { id: f.id, lf: f.lf, topic: f.topic, q: f.q, optionen: f.optionen, ...(q.phase === "loesung" ? { a: f.a } : {}) } } : {}),
       ...(meine ? { antwort: q.phase === "loesung" ? meine : { a: meine.a } } : {}),
@@ -55,14 +61,14 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurB
     };
   };
 
-  const erstellen = (k, { lf } = {}) => {
+  const erstellen = (k, { lf, anzahl } = {}) => {
     aufraeumen();
     for (const [c, q] of quiz) if (q.chef === k && q.phase === "warten") quiz.delete(c);
-    const fragen = fragenZiehen(LIVE.fragen, lf, [beruf(k)]);
-    if (fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
     let code;
     do code = String(crypto.randomInt(10000, 100000)); while (quiz.has(code));
-    const q = { code, chef: k, lf: lf || null, erstellt: ms(), fragen, phase: "warten", nr: -1, ab: 0, bis: 0, spieler: new Map() };
+    const q = { code, chef: k, lf: lf || null, erstellt: ms(), anzahl: anzahlAus(anzahl), fragen: [], phase: "warten", nr: -1, ab: 0, bis: 0, spieler: new Map() };
+    ziehen(q);
+    if (q.fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
     quiz.set(code, q);
     return beitreten(code, k);
   };
@@ -75,6 +81,7 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurB
       if (q.phase !== "warten") throw fehler(409, "Das Quiz läuft schon");
       if (q.spieler.size >= LIVE.max) throw fehler(409, `Höchstens ${LIVE.max} Personen`);
       q.spieler.set(k, { antworten: [], zuletzt: ms() });
+      ziehen(q);
     }
     return stand(code, k);
   };
@@ -92,11 +99,9 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurB
     if (q.chef !== k) throw fehler(403, "Nur wer das Quiz erstellt hat, startet es");
     if (q.phase !== "warten") return ansicht(q, k);
     if (q.spieler.size < 2) throw fehler(409, "Es braucht mindestens zwei Personen");
-    const berufe = berufeIn(q);
-    const fragen = fragenZiehen(LIVE.fragen, q.lf, berufe);
-    if (fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
-    q.fragen = fragen;
-    q.gemischt = berufe.length > 1;
+    ziehen(q);
+    if (q.fragen.length < 3) throw fehler(409, "Dazu gibt es zu wenige Fragen");
+    q.gemischt = berufeIn(q).length > 1;
     frageStarten(q, 0, ms());
     return ansicht(q, k);
   };
@@ -114,8 +119,9 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", nurB
   const verlassen = (code, k) => {
     const q = finde(code);
     q.spieler.delete(k);
-    if (!q.spieler.size) quiz.delete(q.code);
-    else if (q.chef === k) q.chef = q.spieler.keys().next().value;
+    if (!q.spieler.size) { quiz.delete(q.code); return { ok: true }; }
+    if (q.chef === k) q.chef = q.spieler.keys().next().value;
+    if (q.phase === "warten") ziehen(q);
     return { ok: true };
   };
   const kontoEntfernen = (k) => { for (const q of [...quiz.values()]) if (q.spieler.has(k)) verlassen(q.code, k); };

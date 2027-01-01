@@ -56,6 +56,17 @@ export const gemeinsameFragen = (bank, berufe, n, { bereich, ohne = new Set(), z
   // Schon gespielte nur, wenn sonst zu wenig da ist
   return [...liste.filter((a) => !ohne.has(a.id)), ...liste.filter((a) => ohne.has(a.id))].slice(0, n).map((a) => ({ ...abzug(a, zufall), lf: bereichVon(a).id }));
 };
+// Wie viele Fragen gibt es wozu? { "": alle aus dem Beruf, lf1: …, Ton: … }. Bereiche zählen über alle Berufe.
+export const fragenZahl = (bank, beruf) => {
+  const zahl = { "": 0 };
+  const plus = (x) => { zahl[x] = (zahl[x] || 0) + 1; };
+  for (const a of pool(bank, schnell)) {
+    if (berufVonLf(a.lf) === beruf) { plus(""); if (a.lf) plus(a.lf); }
+    const b = bereichVon(a);
+    if (b) plus(b.id);
+  }
+  return zahl;
+};
 // Bereiche zur Wahl im Blitzduell. Jeder Beruf muss dort mindestens eine Frage haben.
 export const gemeinsameThemen = (bank, berufe, { n = 3, ohne = [], zufall = Math.random } = {}) => {
   const alle = pool(bank, schnell);
