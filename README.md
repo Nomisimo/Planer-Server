@@ -127,14 +127,14 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 
 Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgaben, bei Spielen im selben Beruf bekommen alle dieselben. Tag und Woche gelten für alle in `Europe/Berlin`.
 
-- Spielen verschiedene Berufe zusammen: Im Blitzduell, in der K.-o.-Runde und im Live-Quiz bekommen alle dieselben Fragen, nur aus Technik, die alle lernen (Ton, Licht, Kamera und Video, Netzwerk, Elektrotechnik, Liste `GEMEINSAM` in `src/freunde/aufgaben.js`). Bei Letzter im Rennen, Stimmt das? und Karriereleiter kommen die Fragen aus dem eigenen Beruf, für alle gleich schwer. Die Tages-Challenge hat jeder Beruf für sich.
+- Spielen verschiedene Berufe zusammen: Im Blitzduell, in der K.-o.-Runde und im Live-Quiz bekommen alle dieselben Fragen, nur aus Technik, die alle lernen (Ton, Licht, Kamera und Video, Netzwerk, Elektrotechnik, Liste `GEMEINSAM` in `src/freunde/aufgaben.js`). Bei Letzter im Rennen, Stimmt das? und Karriereleiter kommen die Fragen aus dem eigenen Beruf, für alle gleich schwer. Im Brettspiel bekommt jede Person Fragen aus dem eigenen Beruf. Die Tages-Challenge hat jeder Beruf für sich.
 - `DATA_DIR/lernen/freunde.json`: Freundschaften, Anfragen, Zustimmungen (`global`, `suchbar`, `zeigen`) und gewonnene Spiele. Steht in der Sicherung.
 - `DATA_DIR/lernen/spiele.json`: laufende Spiele, K.-o.-Runden und die Tages-Challenge. Beendete Spiele verschwinden nach 14 Tagen. Nicht in der Sicherung. Das Live-Quiz liegt nur im Speicher.
 - Freunde sehen Name, Outfit, Serie, Wochenpunkte, Tagesziel und Spielergebnisse. Sonst verlässt nichts aus dem Lernstand das Konto.
 
 | Weg | Zweck |
 |---|---|
-| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen, gemischt }`. `gemischt: true`: Dieser Server kann Spiele zwischen Berufen |
+| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen, gemischt, brett }`. `brett: true`: Dieser Server kann das Brettspiel gegen Freunde. `gemischt: true`: Dieser Server kann Spiele zwischen Berufen |
 | `GET …/freunde/suche?q=` | Namen ab drei Buchstaben, höchstens 10 Treffer, nur wer gefunden werden will |
 | `POST …/freunde/anfragen` | `{ konto }`. Hat die Person schon gefragt, sind beide gleich befreundet |
 | `POST/DELETE …/freunde/anfragen/:konto` | `{ annehmen }` beantworten, eigene zurückziehen |
@@ -145,8 +145,10 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 | `GET/POST …/challenge`, `POST …/challenge/wort` | Tages-Challenge und Wort des Tages, je ein Versuch |
 | `GET/POST …/spiele` | eigene Spiele, Freunde herausfordern `{ art, gegner: [ids] }` |
 | `POST …/spiele/:id/start`, `/thema`, `/antworten`, `/ablehnen` | Fragen holen, Thema wählen (Blitzduell), Antworten abgeben |
+| `POST …/spiele/:id/wuerfeln` (`{ nr }`), `/antworten` (`{ nr, antwort }`), `/figur` (`{ figur }`) | Brettspiel „Der Weg zur Show“ (`art: "brett"`, 2 bis 6 Personen): würfeln, Frage beantworten, vor dem ersten Wurf die Figur tauschen. `nr` ist die Nummer des Zugs, doppeltes Abschicken zählt einmal. Je Zug 48 Stunden, danach ist die nächste Person dran. Wer zweimal hintereinander fehlt, ist raus |
 | `POST …/turniere`, `…/turniere/:id/annehmen`, `/ablehnen`, `/starten` | K.-o.-Runde für 2 bis 8 Personen |
-| `POST …/live`, `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/verlassen` | Live-Quiz mit fünfstelligem Code |
+| `GET …/live` | Live-Quiz: wie viele Fragen einstellbar sind und wie viele es je Lernfeld und Thema gibt |
+| `POST …/live` (`{ lf?, anzahl? }`, 5 bis 50 Fragen, sonst 10), `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/nochmal`, `/verlassen` | Live-Quiz mit fünfstelligem Code. Zu einem Lernfeld aus einem anderen Beruf kommt beim Beitreten 409 mit `grund: "beruf:<lf>"`, mit `{ trotzdem: true }` geht es. |
 
 ### Mitteilungen (Push)
 

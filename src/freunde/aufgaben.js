@@ -14,7 +14,7 @@ export const mische = (liste, zufall = Math.random) => {
 const text = (x) => String(x ?? "");
 const sichtbar = (a) => a && !a.verborgen && !a.zusatz && !a.kontext;
 const fest = (a) => !a.variablen && !/\{\{/.test(text(a.q) + (a.options || []).join(""));
-const auswahl = (a) => sichtbar(a) && a.type === "mc" && fest(a) && Array.isArray(a.options) && a.options.length >= 3 && new Set(a.options).size === a.options.length;
+export const auswahl = (a) => sichtbar(a) && a.type === "mc" && fest(a) && Array.isArray(a.options) && a.options.length >= 3 && new Set(a.options).size === a.options.length;
 
 // Kurz genug, um sie unter Zeitdruck zu lesen
 export const schnell = (a) => auswahl(a) && text(a.q).length <= 140 && a.options.every((o) => text(o).length <= 70);
@@ -55,6 +55,20 @@ export const gemeinsameFragen = (bank, berufe, n, { bereich, ohne = new Set(), z
   const liste = reihum(mische(listen, zufall));
   // Schon gespielte nur, wenn sonst zu wenig da ist
   return [...liste.filter((a) => !ohne.has(a.id)), ...liste.filter((a) => ohne.has(a.id))].slice(0, n).map((a) => ({ ...abzug(a, zufall), lf: bereichVon(a).id }));
+};
+// Wie viele Fragen gibt es wozu? { "": alle aus dem eigenen Beruf, lf1: …, Ton: … }. Lernfelder und Bereiche zählen über alle sichtbaren Berufe.
+export const fragenZahl = (bank, beruf, sichtbare = [beruf]) => {
+  const zahl = { "": 0 };
+  const plus = (x) => { zahl[x] = (zahl[x] || 0) + 1; };
+  for (const a of pool(bank, schnell)) {
+    const b0 = berufVonLf(a.lf);
+    if (!sichtbare.includes(b0)) continue;
+    if (b0 === beruf) plus("");
+    if (a.lf) plus(a.lf);
+    const b = bereichVon(a);
+    if (b) plus(b.id);
+  }
+  return zahl;
 };
 // Bereiche zur Wahl im Blitzduell. Jeder Beruf muss dort mindestens eine Frage haben.
 export const gemeinsameThemen = (bank, berufe, { n = 3, ohne = [], zufall = Math.random } = {}) => {

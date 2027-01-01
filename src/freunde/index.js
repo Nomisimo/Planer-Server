@@ -8,6 +8,7 @@
 // Im selben Beruf kommen alle Fragen aus diesem Beruf. Spielen verschiedene Berufe zusammen („gemischt“), hängt es vom Spiel ab:
 //   Blitzduell, K.-o.-Duell, Live-Quiz   alle bekommen dieselben Fragen, nur aus Technik, die alle lernen (GEMEINSAM in aufgaben.js)
 //   Rennen, Stimmt das?, Karriereleiter  jede Person bekommt Fragen aus dem eigenen Beruf, an jeder Stelle gleich schwer
+//   Der Weg zur Show (Brettspiel)        jede Person bekommt Fragen aus dem eigenen Beruf
 //   Fachwort                             dasselbe Wort für alle, die App nimmt eins aus den gemeinsamen Fächern
 // Spiele merken sich beim Anlegen, wer für welchen Beruf spielt: beruf (alle im selben, fehlt vor 0.18.0: „vt“)
 // oder gemischt mit berufe { konto: beruf } und, bei eigenen Fragen, fragenJe { beruf: [...] } statt fragen.
@@ -18,15 +19,18 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { ortszeit, plusTage, tageZwischen, spielstand, serie, zielGeschafft } from "../mitteilungen/fakten.js";
-import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische, gemeinsameFragen, gemeinsameThemen, vieleJeBeruf, aussagenJeBeruf, GEMEINSAM } from "./aufgaben.js";
+import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische, gemeinsameFragen, gemeinsameThemen, vieleJeBeruf, aussagenJeBeruf, fragenZahl, GEMEINSAM } from "./aufgaben.js";
 import { ARTEN, RUNDEN, FRAGEN, SEK, VERSUCHE, werten, rangliste, siegerVon, dran, waehlt, rundeWerten, duellStand, duellSieger, ersteRunde, naechsteRunde } from "./regeln.js";
-import { erstelleLive } from "./live.js";
-import { bankFuer, berufVonLf } from "../berufe.js";
+import { FIGUREN, neuesBrett, brettFragen, frageOffen, wuerfeln, beantworten as brettAntwort, verpassen, weitergeben, gewonnen, brettAnsicht } from "./brett.js";
+import { erstelleLive, LIVE } from "./live.js";
+import { BERUFE, bankFuer, berufVonLf } from "../berufe.js";
 import { avatarVon, lerntage } from "../profil.js";
 
 const TZ = "Europe/Berlin"; // Tag und Woche gelten für alle gleich
 const STUNDE = 3600_000;
-export const FRIST = { spiel: 72 * STUNDE, ko: 24 * STUNDE, anmeldung: 24 * STUNDE };
+export const FRIST = { spiel: 72 * STUNDE, brett: 48 * STUNDE, ko: 24 * STUNDE, anmeldung: 24 * STUNDE };
+const BRETT_VERPASST = 2; // so oft hintereinander nicht gewürfelt: raus
+const BRETT_DABEI = 30_000; // wer das Spiel gerade offen hat, sieht es selbst und bekommt keine Mitteilung
 const BEHALTEN = 14 * 24 * STUNDE; // beendete Spiele
 const TAGE_BEHALTEN = 60;
 const MAX = { freunde: 200, anfragen: 50, offen: 30, treffer: 10, turnier: 8 };
@@ -39,8 +43,9 @@ const lies = (file, leer) => { try { return JSON.parse(fs.readFileSync(file, "ut
 const neueId = (p) => p + crypto.randomBytes(6).toString("hex");
 
 // beruf(id) → Beruf der Person, konten() → alle Konten, lernstand(id) → { settings, lists }, aufgaben() → Bank, schwierigkeit(id) → Elo oder undefined
+// darfBeruf(id, beruf) → sieht die Person diesen Beruf schon? (offen für alle oder Vorschau für Admins)
 // melde(inhalt, konto, werte) löst eine Mitteilung aus
-export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () => "vt", schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
+export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () => "vt", darfBeruf = () => true, schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
   const datei = (n) => path.join(dir, n);
   const f0 = obj(lies(datei("freunde.json"), {}));
   const netz = { paare: Array.isArray(f0.paare) ? f0.paare : [], anfragen: Array.isArray(f0.anfragen) ? f0.anfragen : [], einstellungen: obj(f0.einstellungen), bilanz: obj(f0.bilanz) };
@@ -73,6 +78,12 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     const outfit = settings.antje && typeof settings.outfit === "string" && /^[a-z0-9-]{1,40}$/.test(settings.outfit) && obj(settings.sammlung)[`outfit:${settings.outfit}`] ? settings.outfit : null;
     const avatar = avatarVon(settings);
     return { id, name: name(id), beruf: beruf(id), woche, serie: serie(g, datum), ziel: zielGeschafft(g, datum), siege: b.siege || 0, turniere: b.turniere || 0, ...(outfit ? { outfit } : {}), ...(avatar ? { avatar } : {}) };
+  };
+  // Nur das Aussehen, für Spiele. Sehen nur Freunde, alle anderen bekommen in der App die Standard-Antje.
+  const bild = (k, id) => {
+    if (id !== k && !sindFreunde(k, id)) return {};
+    const { avatar, outfit } = profil(id);
+    return { ...(avatar ? { avatar } : {}), ...(outfit ? { outfit } : {}) };
   };
   // Ganze Profilseite, nur für Freunde und einen selbst
   const profilSeite = (k, id) => {
@@ -141,6 +152,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       raus: netz.anfragen.filter((x) => x.von === k && konto(x.an)).map((x) => ({ id: x.an, name: name(x.an) })),
     },
     einstellungen: einstellungen(k),
+    brett: true, // Brettspiel gegen Freunde
     gemischt: true, // Spiele zwischen Berufen: Die App bietet sie nur an, wenn der Server sie kennt
   });
   // Punkte der laufenden Woche. Freunde stehen immer zusammen, global nur mit Zustimmung.
@@ -174,9 +186,90 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
   };
   const abgelehnt = (s, id) => (s.abgelehnt || []).includes(id);
 
+  // ---- Brettspiel ----
+  const berufIn = (s, k) => (s.gemischt ? s.berufe[k] : s.beruf || "vt");
+  const brettAktiv = (s) => s.spieler.filter((k) => !abgelehnt(s, k));
+  const brettOffen = new Map(); // `Spiel:Konto` → zuletzt geöffnet, nur im Speicher
+  const brettWartet = new Map(); // Spiel → { konto, seit }: Mitteilung, falls die Person es doch nicht mehr sieht
+  const dranMelden = (s, von) => melde("spiel-dran", s.brett.dran, { gegner: name(von || s.spieler.find((k) => k !== s.brett.dran && !abgelehnt(s, k))), spielname: ARTEN.brett.name });
+  const brettWeiter = (s) => {
+    const k = s.brett.dran;
+    weitergeben(s.brett, s.spieler, brettAktiv(s));
+    s.bis = inMs(FRIST.brett);
+    brettWartet.delete(s.id);
+    if (s.brett.dran === k) return;
+    if (ms() - (brettOffen.get(`${s.id}:${s.brett.dran}`) ?? -Infinity) <= BRETT_DABEI) brettWartet.set(s.id, { konto: s.brett.dran, seit: ms() });
+    else dranMelden(s, abgelehnt(s, k) ? null : k);
+  };
+  const brettGesehen = (s, k) => {
+    if (s.art !== "brett" || s.stand !== "laeuft") return;
+    brettOffen.set(`${s.id}:${k}`, ms());
+    if ((brettWartet.get(s.id) || {}).konto === k) brettWartet.delete(s.id);
+  };
+  const brettNachholen = () => {
+    for (const [id, w] of brettWartet) {
+      if (ms() - w.seit <= BRETT_DABEI) continue;
+      brettWartet.delete(id);
+      const s = spiele[id];
+      if (s && s.stand === "laeuft" && s.brett.dran === w.konto) dranMelden(s);
+    }
+    for (const [x, t] of brettOffen) if (ms() - t > BRETT_DABEI) brettOffen.delete(x);
+  };
+  // Nach jedem Zug, beim Aussteigen und wenn die Frist vorbei ist
+  const brettPruefen = (s, vorbei) => {
+    const b = s.brett;
+    const mitgespielt = () => s.spieler.filter((k) => b.spieler[k].wuerfe);
+    const sieger = gewonnen(b);
+    if (sieger) return beenden(s, [sieger], mitgespielt());
+    if (vorbei) {
+      verpassen(b, "verpasst");
+      if (b.spieler[b.dran].verpasst >= BRETT_VERPASST) s.abgelehnt = [...(s.abgelehnt || []), b.dran];
+    }
+    const aktiv = brettAktiv(s);
+    if (aktiv.length < 2) {
+      // Wer übrig bleibt, gewinnt, aber nur, wenn die Person wirklich noch spielt
+      const p = aktiv[0] && b.spieler[aktiv[0]];
+      return p && p.wuerfe && !p.verpasst && mitgespielt().length > 1 ? beenden(s, aktiv, mitgespielt()) : verfallen(s);
+    }
+    if (vorbei) return brettWeiter(s);
+    if (abgelehnt(s, b.dran)) { verpassen(b, "raus"); brettWeiter(s); }
+  };
+  // nr: der Zug, den die App meint. Kam die Antwort beim letzten Mal nicht an, schickt sie ihn noch mal, und er zählt trotzdem nur einmal.
+  const brettZug = (s, k, tun, b) => {
+    if (s.art !== "brett") throw fehler(404, "Spiel nicht gefunden");
+    const g = s.brett;
+    const letzter = g.zuege[g.zuege.length - 1];
+    const meiner = letzter && letzter.wer === k && letzter.nr === b.nr;
+    if (meiner && (tun === "wuerfeln" || (g.frage && g.frage.wahl !== undefined))) return zeige(s, k);
+    laeuft(s);
+    if (tun === "figur") {
+      if (g.spieler[k].wuerfe) throw fehler(409, "Die Figur steht schon auf dem Brett");
+      if (!FIGUREN.includes(b.figur)) throw fehler(400, "Diese Figur gibt es nicht");
+      if (s.spieler.some((x) => x !== k && g.spieler[x].figur === b.figur)) throw fehler(409, "Diese Figur ist schon vergeben");
+      g.spieler[k].figur = b.figur;
+      sichereSpiele();
+      return zeige(s, k);
+    }
+    if (!binDran(s, k)) throw fehler(409, "Du bist gerade nicht dran");
+    if (tun === "wuerfeln") {
+      if (frageOffen(g)) throw fehler(409, "Beantworte zuerst die Frage");
+      if (b.nr !== undefined && b.nr !== g.nr + 1) throw fehler(409, "Das Spiel ist schon weiter");
+      wuerfeln(g, bank(berufIn(s, k)), zufall);
+    } else {
+      if (!frageOffen(g) || !meiner) throw fehler(409, "Gerade ist keine Frage offen");
+      if (!g.frage.optionen.includes(b.antwort)) throw fehler(400, "Antwort fehlt");
+      brettAntwort(g, b.antwort);
+    }
+    pruefen(s);
+    if (s.stand === "laeuft") { if (frageOffen(g)) s.bis = inMs(FRIST.brett); else brettWeiter(s); }
+    sichereSpiele();
+    return zeige(s, k);
+  };
+
   // Alle gespielt oder Frist vorbei? vorbei: nicht mehr warten
   const pruefen = (s, vorbei = false) => {
     if (s.stand !== "laeuft") return;
+    if (s.art === "brett") return brettPruefen(s, vorbei);
     if (s.art === "blitzduell") {
       const d = dran(s);
       const weg = s.spieler.find((k) => abgelehnt(s, k));
@@ -219,9 +312,13 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
   // berufe: { konto: beruf }, wenn er schon feststeht (K.-o.-Runde)
   const anlegen = (art, von, spieler, { berufe = Object.fromEntries(spieler.map((id) => [id, beruf(id)])), ...extra } = {}) => {
     const gemischt = verschiedene(berufe).length > 1;
-    const s = { id: neueId("s"), art, ...(gemischt ? { gemischt, berufe } : { beruf: verschiedene(berufe)[0] }), von, spieler, stand: "laeuft", erstellt: uhr().toISOString(), bis: inMs(art === "ko" ? FRIST.ko : FRIST.spiel), ergebnisse: {}, gestartet: {}, ...extra };
+    const s = { id: neueId("s"), art, ...(gemischt ? { gemischt, berufe } : { beruf: verschiedene(berufe)[0] }), von, spieler, stand: "laeuft", erstellt: uhr().toISOString(), bis: inMs(FRIST[art] || FRIST.spiel), ergebnisse: {}, gestartet: {}, ...extra };
     const b = bank(s.beruf);
     if (art === "blitzduell") { s.runden = []; s.themen = themenFuer(s); if (!s.themen.length) throw fehler(409, ZU_WENIG); }
+    else if (art === "brett") {
+      for (const x of berufeIn(s)) if (brettFragen(bank(x)).length < 3) throw fehler(409, ZU_WENIG);
+      s.brett = neuesBrett(spieler);
+    }
     else if (gemischt) gemischteFragen(s);
     else if (art === "rennen") s.fragen = vieleFragen(b, 50, { zufall });
     else if (art === "stimmt") s.fragen = aussagen(b, 40, { zufall });
@@ -264,6 +361,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
   const binDran = (s, k) => {
     if (s.stand !== "laeuft" || !s.spieler.includes(k) || abgelehnt(s, k)) return false;
     if (s.art === "blitzduell") return (dran(s) || {}).konto === k;
+    if (s.art === "brett") return s.brett.dran === k;
     return !s.ergebnisse[k];
   };
 
@@ -273,6 +371,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     const zeigen = fertig || !!s.ergebnisse[k]; // fremde Ergebnisse erst, wenn man selbst gespielt hat
     const erg = (id) => {
       if (s.art === "blitzduell") return duellStand(s, id);
+      if (s.art === "brett") return { punkte: s.brett.spieler[id].feld, richtig: s.brett.spieler[id].richtig };
       const e = s.ergebnisse[id];
       return e && (zeigen || id === k) ? { punkte: e.punkte, richtig: e.richtig, sek: e.sek, ...(e.versuche ? { versuche: e.versuche } : {}), ...(e.geschafft !== undefined ? { geschafft: e.geschafft } : {}) } : null;
     };
@@ -280,7 +379,8 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       id: s.id, art: s.art, name: ARTEN[s.art].name, stand: s.stand, von: name(s.von), vonMir: s.von === k, bis: s.bis, erstellt: s.erstellt, ...(s.ende ? { ende: s.ende } : {}),
       dran: binDran(s, k), ...(d && d.konto === k ? { tun: d.tun, ...(d.tun === "thema" ? { themen: s.themen } : {}) } : {}),
       ...(s.turnier ? { turnier: s.turnier } : {}), ...(s.gemischt ? { gemischt: true } : {}),
-      spieler: s.spieler.map((id) => ({ name: name(id), ich: id === k, gespielt: s.art === "blitzduell" ? s.runden.some((r) => r.antworten[id]) : !!s.ergebnisse[id], abgelehnt: abgelehnt(s, id), sieger: (s.sieger || []).includes(id), ...(erg(id) ? { ergebnis: erg(id) } : {}) })),
+      spieler: s.spieler.map((id) => ({ name: name(id), ich: id === k, gespielt: s.art === "blitzduell" ? s.runden.some((r) => r.antworten[id]) : s.art === "brett" ? s.brett.spieler[id].wuerfe > 0 : !!s.ergebnisse[id], abgelehnt: abgelehnt(s, id), sieger: (s.sieger || []).includes(id), ...bild(k, id), ...(erg(id) ? { ergebnis: erg(id) } : {}) })),
+      ...(s.art === "brett" ? { brett: brettAnsicht(s.brett, s.spieler, k) } : {}),
       ...(s.art === "blitzduell" ? {
         runden: s.runden.map((r, i) => ({ lf: r.lf, gewaehlt: waehlt(s, i) === k, ich: (r.antworten[k] || []).map((a) => a.ok), gegner: r.antworten[k] || fertig ? (r.antworten[s.spieler.find((x) => x !== k)] || []).map((a) => a.ok) : [] })),
       } : {}),
@@ -310,6 +410,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
   // Fragen holen. Mehrfach möglich (App neu geladen), gewertet wird einmal.
   const start = (s, k) => {
     laeuft(s);
+    if (s.art === "brett") throw fehler(409, "Dafür ist deine App zu alt. Lade sie neu."); // neue Apps rufen start hier nicht auf
     if (!binDran(s, k)) throw fehler(409, "Du bist gerade nicht dran");
     if (s.art === "blitzduell") {
       const d = dran(s);
@@ -321,6 +422,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     return { spiel: zeige(s, k), sek: SEK[s.art], fragen: fragenFuer(s, k) };
   };
   const antworten = (s, k, b) => {
+    if (s.art === "brett") return brettZug(s, k, "antworten", b);
     laeuft(s);
     if (!binDran(s, k)) throw fehler(409, "Du hast schon gespielt");
     if (s.art === "blitzduell") {
@@ -493,6 +595,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
   // ---- Aufräumen: Fristen, alte Spiele ----
   const aufraeumen = () => {
     let geaendert = false;
+    brettNachholen();
     for (const s of Object.values(spiele)) {
       if (s.stand === "laeuft" && new Date(s.bis).getTime() <= ms()) { pruefen(s, true); geaendert = true; }
       const t = s.turnier && turniere[s.turnier];
@@ -541,8 +644,14 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     uhr, name,
     beruf,
     // lf: Lernfeld, gemeinsamer Bereich („Ton“) oder leer für alles
-    fragenZiehen: (n, lf, berufe) => (berufe.length > 1 || istBereich(lf) ? gemeinsameFragen(aufgaben(), berufe, n, { zufall, ...(lf ? { bereich: lf } : {}) }) : vieleFragen(bank(berufe[0]), n, { zufall, ...(lf ? { lf } : {}) })),
-    nurBeruf: (lf) => (lf && !istBereich(lf) ? berufVonLf(lf) : null),
+    fragenZiehen: (n, lf, berufe, ohne) => {
+      if (lf && !istBereich(lf)) return vieleFragen(aufgaben(), n, { zufall, lf, ohne });
+      if (lf || berufe.length > 1) return gemeinsameFragen(aufgaben(), berufe, n, { zufall, ohne, ...(lf ? { bereich: lf } : {}) });
+      return vieleFragen(bank(berufe[0]), n, { zufall, ohne });
+    },
+    bild, // für das Siegertreppchen
+    berufVon: (lf) => (lf && !istBereich(lf) ? berufVonLf(lf) : null),
+    darf: darfBeruf,
     fertig: (l) => { if (l.length > 1 && l[0].punkte > 0) zaehle(l.map((x) => x.id), l.filter((x) => x.punkte === l[0].punkte).map((x) => x.id)); },
   });
 
@@ -605,13 +714,14 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     if (r[0] === "spiele") {
       if (r.length === 1 && m === "GET") return gut(alleSpiele(k));
       if (r.length === 1 && m === "POST") return gut(herausfordern(k, await body()));
-      if (r.length === 2 && m === "GET") return gut(zeige(meins(r[1], k), k));
+      if (r.length === 2 && m === "GET") { const s = meins(r[1], k); brettGesehen(s, k); return gut(zeige(s, k)); }
       if (r.length === 3 && m === "POST") {
         const b = await body();
         const s = meins(r[1], k);
         if (r[2] === "start") return gut(start(s, k));
         if (r[2] === "thema") return gut(themaWaehlen(s, k, b.lf));
         if (r[2] === "antworten") return gut(antworten(s, k, b));
+        if (r[2] === "wuerfeln" || r[2] === "figur") return gut(brettZug(s, k, r[2], b));
         if (r[2] === "ablehnen") return gut(ablehnen(s, k));
       }
     }
@@ -620,11 +730,13 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       if (r.length === 3 && m === "POST" && ["annehmen", "ablehnen", "starten"].includes(r[2])) { await body(); return gut(turnierAntwort(turnierMein(r[1], k), k, r[2])); }
     }
     if (r[0] === "live") {
+      if (r.length === 1 && m === "GET") return gut({ anzahl: { min: LIVE.minFragen, max: LIVE.maxFragen, vorgabe: LIVE.fragen }, fragen: fragenZahl(aufgaben(), beruf(k), BERUFE.filter((b) => b === beruf(k) || darfBeruf(k, b))) });
       if (r.length === 1 && m === "POST") return gut(live.erstellen(k, await body()));
       if (r.length === 2 && m === "GET") return gut(live.stand(r[1], k));
       if (r.length === 3 && m === "POST") {
         const b = await body();
-        if (r[2] === "beitreten") return gut(live.beitreten(r[1], k));
+        if (r[2] === "beitreten") return gut(live.beitreten(r[1], k, b));
+        if (r[2] === "nochmal") return gut(live.nochmal(r[1], k));
         if (r[2] === "starten") return gut(live.starten(r[1], k));
         if (r[2] === "antwort") return gut(live.antworten(r[1], k, b));
         if (r[2] === "verlassen") return gut(live.verlassen(r[1], k));
