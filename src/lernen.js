@@ -57,9 +57,12 @@ const LERN_DATEIEN = {
   "manifest.webmanifest": ["application/manifest+json; charset=utf-8"],
   "icon-192.png": ["image/png"],
   "icon-512.png": ["image/png"],
+  "icon-192-but.png": ["image/png"],
+  "icon-512-but.png": ["image/png"],
   "apple-touch-icon.png": ["image/png"],
 };
-const MANIFEST = {
+// Symbol je Beruf: ?beruf=but liefert dieselbe App (gleiche start_url) mit anderen Bildern
+const manifest = (beruf) => ({
   name: "Prüfungsplaner",
   short_name: "Prüfungsplaner",
   description: "Lern-App für die Abschlussprüfung",
@@ -71,10 +74,10 @@ const MANIFEST = {
   theme_color: "#121212",
   lang: "de",
   icons: [
-    { src: "/lernen/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-    { src: "/lernen/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+    { src: `/lernen/icon-192${beruf === "but" ? "-but" : ""}.png`, sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: `/lernen/icon-512${beruf === "but" ? "-but" : ""}.png`, sizes: "512x512", type: "image/png", purpose: "any" },
   ],
-};
+});
 
 export const LISTEN = ["state", "cards", "lessons", "materials", "days"];
 const TOKEN_TAGE = 90;
@@ -756,7 +759,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       const [typ, extra] = LERN_DATEIEN[p[1]];
       if (p[1] === "manifest.webmanifest") {
         res.writeHead(200, { "Content-Type": typ, "Cache-Control": "no-cache" });
-        res.end(JSON.stringify(MANIFEST));
+        res.end(JSON.stringify(manifest(url.searchParams.get("beruf"))));
         return true;
       }
       res.writeHead(200, { "Content-Type": typ, "Cache-Control": "no-cache", ...extra });
