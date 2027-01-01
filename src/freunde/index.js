@@ -21,7 +21,7 @@ import { ortszeit, plusTage, tageZwischen, spielstand, serie, zielGeschafft } fr
 import { duellThemen, duellFragen, vieleFragen, aussagen, leiterFragen, tagesFragen, mische, gemeinsameFragen, gemeinsameThemen, vieleJeBeruf, aussagenJeBeruf, fragenZahl, GEMEINSAM } from "./aufgaben.js";
 import { ARTEN, RUNDEN, FRAGEN, SEK, VERSUCHE, werten, rangliste, siegerVon, dran, waehlt, rundeWerten, duellStand, duellSieger, ersteRunde, naechsteRunde } from "./regeln.js";
 import { erstelleLive, LIVE } from "./live.js";
-import { bankFuer, berufVonLf } from "../berufe.js";
+import { BERUFE, bankFuer, berufVonLf } from "../berufe.js";
 import { avatarVon, lerntage } from "../profil.js";
 
 const TZ = "Europe/Berlin"; // Tag und Woche gelten für alle gleich
@@ -39,8 +39,9 @@ const lies = (file, leer) => { try { return JSON.parse(fs.readFileSync(file, "ut
 const neueId = (p) => p + crypto.randomBytes(6).toString("hex");
 
 // beruf(id) → Beruf der Person, konten() → alle Konten, lernstand(id) → { settings, lists }, aufgaben() → Bank, schwierigkeit(id) → Elo oder undefined
+// darfBeruf(id, beruf) → sieht die Person diesen Beruf schon? (offen für alle oder Vorschau für Admins)
 // melde(inhalt, konto, werte) löst eine Mitteilung aus
-export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () => "vt", schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
+export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () => "vt", darfBeruf = () => true, schwierigkeit = () => undefined, melde = () => {}, uhr = () => new Date(), zufall = Math.random, takt = true }) => {
   const datei = (n) => path.join(dir, n);
   const f0 = obj(lies(datei("freunde.json"), {}));
   const netz = { paare: Array.isArray(f0.paare) ? f0.paare : [], anfragen: Array.isArray(f0.anfragen) ? f0.anfragen : [], einstellungen: obj(f0.einstellungen), bilanz: obj(f0.bilanz) };
@@ -541,8 +542,19 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     uhr, name,
     beruf,
     // lf: Lernfeld, gemeinsamer Bereich („Ton“) oder leer für alles
-    fragenZiehen: (n, lf, berufe) => (berufe.length > 1 || istBereich(lf) ? gemeinsameFragen(aufgaben(), berufe, n, { zufall, ...(lf ? { bereich: lf } : {}) }) : vieleFragen(bank(berufe[0]), n, { zufall, ...(lf ? { lf } : {}) })),
-    nurBeruf: (lf) => (lf && !istBereich(lf) ? berufVonLf(lf) : null),
+    fragenZiehen: (n, lf, berufe, ohne) => {
+      if (lf && !istBereich(lf)) return vieleFragen(aufgaben(), n, { zufall, lf, ohne });
+      if (lf || berufe.length > 1) return gemeinsameFragen(aufgaben(), berufe, n, { zufall, ohne, ...(lf ? { bereich: lf } : {}) });
+      return vieleFragen(bank(berufe[0]), n, { zufall, ohne });
+    },
+    // Für das Siegertreppchen. Aussehen sehen nur Freunde, alle anderen bekommen in der App die Standard-Antje.
+    bild: (k, id) => {
+      if (id !== k && !sindFreunde(k, id)) return {};
+      const { avatar, outfit } = profil(id);
+      return { ...(avatar ? { avatar } : {}), ...(outfit ? { outfit } : {}) };
+    },
+    berufVon: (lf) => (lf && !istBereich(lf) ? berufVonLf(lf) : null),
+    darf: darfBeruf,
     fertig: (l) => { if (l.length > 1 && l[0].punkte > 0) zaehle(l.map((x) => x.id), l.filter((x) => x.punkte === l[0].punkte).map((x) => x.id)); },
   });
 
@@ -620,12 +632,13 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
       if (r.length === 3 && m === "POST" && ["annehmen", "ablehnen", "starten"].includes(r[2])) { await body(); return gut(turnierAntwort(turnierMein(r[1], k), k, r[2])); }
     }
     if (r[0] === "live") {
-      if (r.length === 1 && m === "GET") return gut({ anzahl: { min: LIVE.minFragen, max: LIVE.maxFragen, vorgabe: LIVE.fragen }, fragen: fragenZahl(aufgaben(), beruf(k)) });
+      if (r.length === 1 && m === "GET") return gut({ anzahl: { min: LIVE.minFragen, max: LIVE.maxFragen, vorgabe: LIVE.fragen }, fragen: fragenZahl(aufgaben(), beruf(k), BERUFE.filter((b) => b === beruf(k) || darfBeruf(k, b))) });
       if (r.length === 1 && m === "POST") return gut(live.erstellen(k, await body()));
       if (r.length === 2 && m === "GET") return gut(live.stand(r[1], k));
       if (r.length === 3 && m === "POST") {
         const b = await body();
-        if (r[2] === "beitreten") return gut(live.beitreten(r[1], k));
+        if (r[2] === "beitreten") return gut(live.beitreten(r[1], k, b));
+        if (r[2] === "nochmal") return gut(live.nochmal(r[1], k));
         if (r[2] === "starten") return gut(live.starten(r[1], k));
         if (r[2] === "antwort") return gut(live.antworten(r[1], k, b));
         if (r[2] === "verlassen") return gut(live.verlassen(r[1], k));

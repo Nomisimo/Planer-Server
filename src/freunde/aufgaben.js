@@ -56,12 +56,15 @@ export const gemeinsameFragen = (bank, berufe, n, { bereich, ohne = new Set(), z
   // Schon gespielte nur, wenn sonst zu wenig da ist
   return [...liste.filter((a) => !ohne.has(a.id)), ...liste.filter((a) => ohne.has(a.id))].slice(0, n).map((a) => ({ ...abzug(a, zufall), lf: bereichVon(a).id }));
 };
-// Wie viele Fragen gibt es wozu? { "": alle aus dem Beruf, lf1: …, Ton: … }. Bereiche zählen über alle Berufe.
-export const fragenZahl = (bank, beruf) => {
+// Wie viele Fragen gibt es wozu? { "": alle aus dem eigenen Beruf, lf1: …, Ton: … }. Lernfelder und Bereiche zählen über alle sichtbaren Berufe.
+export const fragenZahl = (bank, beruf, sichtbare = [beruf]) => {
   const zahl = { "": 0 };
   const plus = (x) => { zahl[x] = (zahl[x] || 0) + 1; };
   for (const a of pool(bank, schnell)) {
-    if (berufVonLf(a.lf) === beruf) { plus(""); if (a.lf) plus(a.lf); }
+    const b0 = berufVonLf(a.lf);
+    if (!sichtbare.includes(b0)) continue;
+    if (b0 === beruf) plus("");
+    if (a.lf) plus(a.lf);
     const b = bereichVon(a);
     if (b) plus(b.id);
   }

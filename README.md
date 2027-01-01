@@ -147,7 +147,7 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 | `POST …/spiele/:id/start`, `/thema`, `/antworten`, `/ablehnen` | Fragen holen, Thema wählen (Blitzduell), Antworten abgeben |
 | `POST …/turniere`, `…/turniere/:id/annehmen`, `/ablehnen`, `/starten` | K.-o.-Runde für 2 bis 8 Personen |
 | `GET …/live` | Live-Quiz: wie viele Fragen einstellbar sind und wie viele es je Lernfeld und Thema gibt |
-| `POST …/live` (`{ lf?, anzahl? }`, 5 bis 50 Fragen, sonst 10), `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/verlassen` | Live-Quiz mit fünfstelligem Code |
+| `POST …/live` (`{ lf?, anzahl? }`, 5 bis 50 Fragen, sonst 10), `GET …/live/:code`, `POST …/live/:code/beitreten`, `/starten`, `/antwort`, `/nochmal`, `/verlassen` | Live-Quiz mit fünfstelligem Code. Zu einem Lernfeld aus einem anderen Beruf kommt beim Beitreten 409 mit `grund: "beruf:<lf>"`, mit `{ trotzdem: true }` geht es. |
 
 ### Mitteilungen (Push)
 

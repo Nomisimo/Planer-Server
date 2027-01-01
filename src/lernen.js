@@ -482,9 +482,10 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     atomar(datei("berufe.json"), JSON.stringify({ offen: offeneBerufe() }));
     return { berufe: offeneBerufe() };
   };
+  const darfBeruf = (id, b) => offeneBerufe().includes(b) || (konten.find((x) => x.id === id) || {}).rolle === "admin";
   function berufVonKonto(id) {
     const b = berufVon(fortschritt(id));
-    return offeneBerufe().includes(b) || (konten.find((x) => x.id === id) || {}).rolle === "admin" ? b : "vt";
+    return darfBeruf(id, b) ? b : "vt";
   }
 
   // ---- Mitteilungen (Push) ----
@@ -504,6 +505,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
     lernstand: (id) => fortschritt(id),
     aufgaben: () => bank.aufgaben,
     beruf: berufVonKonto,
+    darfBeruf,
     schwierigkeit: (id) => (kalibrierung[id] && kalibrierung[id].n >= 5 ? kalibrierung[id].d : undefined),
     melde: (inhalt, id, werte) => { mitteilungen.ausloesen(inhalt, id, { werte }).catch((e) => console.warn(`Mitteilungen: ${e.message}`)); },
     ...freundeCfg,
