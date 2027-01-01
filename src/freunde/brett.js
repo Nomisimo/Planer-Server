@@ -5,7 +5,7 @@
 //
 // Stand: { dran: konto, nr, zuege: [Zug], frage: null | { nr, …Abzug, wahl? }, benutzt: [ids], spieler: { konto: { figur, feld, wuerfe, richtig, fragen, verpasst, aussetzen? } } }
 // Zug:   { nr, wer: konto, art, augen?, von, auf, nach?, karte?, ok?, ausgesetzt?: [konto] }   ohne nach: die Frage ist noch offen
-import { auswahl, abzug, bereichVon, zieh } from "./aufgaben.js";
+import { auswahl, abzug, bereichVon, zieh, spielbar, schluessel } from "./aufgaben.js";
 
 export const ZIEL = 27;
 export const FRAGE_PLUS = 2; // so viele Felder gibt eine richtige Antwort
@@ -25,15 +25,15 @@ const ORTE = [
   { bis: ZIEL, passt: (b) => ["Licht", "Kamera und Video", "Netzwerk"].includes(b) },
 ];
 
-export const brettFragen = (bank) => Object.values(bank).filter(auswahl);
-const frageFuer = (bank, feld, benutzt, zufall) => {
+export const brettFragen = (bank) => Object.values(bank).flatMap(spielbar).filter(auswahl);
+const frageFuer = (bank, feld, benutzt, zufall, ohne) => {
   const alle = brettFragen(bank);
   const weg = new Set(benutzt);
-  const neu = alle.filter((a) => !weg.has(a.id));
+  const neu = alle.filter((a) => !weg.has(schluessel(a)));
   const topf = neu.length ? neu : alle;
   const ort = ORTE.find((o) => feld <= o.bis);
   const nah = topf.filter((a) => ort.passt((bereichVon(a) || {}).id));
-  const [a] = zieh(nah.length ? nah : topf, 1, zufall);
+  const [a] = zieh(nah.length ? nah : topf, 1, zufall, ohne);
   return a ? abzug(a, zufall) : null;
 };
 
@@ -66,8 +66,9 @@ export const weitergeben = (b, ids, aktiv) => {
 };
 const setze = (b, zug, nach) => { zug.nach = Math.max(0, Math.min(ZIEL, nach)); b.spieler[zug.wer].feld = zug.nach; };
 
+// ohne: schon in früheren Spielen gestellte Fragen, siehe zieh in aufgaben.js
 // Würfeln und ziehen. Bei einer Frage bleibt der Zug offen, sonst ist er hier fertig. Wer so auf ein neues Feld kommt, löst dort nichts mehr aus.
-export const wuerfeln = (b, bank, zufall) => {
+export const wuerfeln = (b, bank, zufall, ohne) => {
   const p = b.spieler[b.dran];
   const augen = 1 + Math.floor(zufall() * 6);
   const auf = Math.min(ZIEL, p.feld + augen);
@@ -80,10 +81,11 @@ export const wuerfeln = (b, bank, zufall) => {
   else if (PANNE.includes(auf)) { zug.art = "panne"; zug.karte = Math.floor(zufall() * PANNEN.length); return setze(b, zug, auf + PANNEN[zug.karte]); }
   else if (PAUSE.includes(auf)) { zug.art = "pause"; p.aussetzen = true; }
   else if (FRAGEN.includes(auf)) {
-    const f = frageFuer(bank, auf, b.benutzt, zufall);
+    const f = frageFuer(bank, auf, b.benutzt, zufall, ohne);
     if (f) {
       zug.art = "frage"; p.feld = auf;
-      b.benutzt = b.benutzt.includes(f.id) ? [f.id] : [...b.benutzt, f.id];
+      const x = schluessel(f);
+      b.benutzt = b.benutzt.includes(x) ? [x] : [...b.benutzt, x];
       b.frage = { nr: zug.nr, ...f };
       return;
     }

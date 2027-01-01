@@ -7,7 +7,7 @@ import { starteServer } from "../src/server.js";
 import { erstelleFreunde } from "../src/freunde/index.js";
 import { LIVE } from "../src/freunde/live.js";
 import { werten, ersteRunde, naechsteRunde, siegerVon } from "../src/freunde/regeln.js";
-import { schnell, tagesFragen, leiterFragen, duellThemen, aussagen, bereichVon } from "../src/freunde/aufgaben.js";
+import { schnell, tagesFragen, leiterFragen, duellThemen, aussagen, bereichVon, spielbar, abzug, zieh, vieleFragen, gemeinsameFragen } from "../src/freunde/aufgaben.js";
 import { wuerfeln, neuesBrett, beantworten, weitergeben, brettAnsicht } from "../src/freunde/brett.js";
 import { erstelleMitteilungen } from "../src/mitteilungen/index.js";
 import { pruefeZiel } from "../src/mitteilungen/kanaele/webpush.js";
@@ -18,7 +18,7 @@ const BANK = Object.fromEntries([
   mc(1, "lf9"),
   { ...mc(99, "lf1"), id: "versteckt", verborgen: true },
   { ...mc(98, "lf1"), id: "freiwillig", zusatz: true },
-  { ...mc(97, "lf1"), id: "lang", q: "x".repeat(200) },
+  { ...mc(97, "lf1"), id: "lang", q: "x".repeat(201) },
   { ...mc(1, "lf11"), id: "z1", diagram: "zeichen" },
   { id: "r1", type: "card", lf: "lf1", topic: "Ohm", q: "I bei {{U}} V?", a: "{{I}} A", calc: true, ergebnis: { wert: "{{I}}", einheit: "A" }, variablen: { U: { werte: [10, 20] } }, berechnet: { I: { formel: "U / 10" } } },
 ].map((a) => [a.id, a]));
@@ -789,4 +789,92 @@ test("Brettspiel zwischen Berufen: jede Person bekommt Fragen aus ihrem Beruf", 
   }
   assert.ok(lfs[0].length && lfs[1].length);
   assert.ok(lfs[0].every((x) => !x.startsWith("but")) && lfs[1].every((x) => x === "but2"));
+});
+
+// ---- Abwechslung ----
+test("Spielbar: Ausgangslage steht über der Frage, Verbinden ergibt je Paar eine Frage", () => {
+  const sz = { ...mc(1, "lf1"), kontext: "Open Air bei Regen." };
+  assert.ok(!schnell(sz), "ohne Ausgangslage unverständlich");
+  assert.equal(spielbar(sz)[0].q, "Open Air bei Regen.\nFrage lf1 1?");
+  assert.ok(schnell(spielbar(sz)[0]));
+  assert.ok(!schnell(spielbar({ ...sz, kontext: "Last {{m}} kg." })[0]), "gezogene Zahlen gehen im Spiel nicht");
+  const v = { id: "v", type: "verbinden", lf: "lf1", topic: "T", q: "Was passt?", paare: [["A", "1"], ["B", "2"], ["C", "3"], ["D", "4"], ["E", "5"], ["F", "1"]].map(([l, r]) => ({ l, r })) };
+  const l = spielbar(v);
+  assert.equal(l.length, 6);
+  for (const a of l) {
+    const x = abzug(a, Math.random);
+    assert.equal(x.id, "v");
+    assert.equal(x.a, v.paare[x.teil].r);
+    assert.equal(x.q, `Was passt?\n${v.paare[x.teil].l}`);
+    assert.equal(x.optionen.length, 4);
+    assert.equal(new Set(x.optionen).size, 4);
+    assert.ok(x.optionen.includes(x.a) && x.optionen.every((o) => v.paare.some((p) => p.r === o)));
+  }
+  assert.deepEqual(spielbar({ ...v, paare: [{ l: "A", r: "ja" }, { l: "B", r: "nein" }, { l: "C", r: "ja" }] }), [], "nur zwei verschiedene Antworten");
+  // In einem Spiel erst jede Aufgabe einmal
+  const bank = { v, ...Object.fromEntries([1, 2, 3].map((i) => [mc(i, "lf1").id, mc(i, "lf1")])) };
+  for (let i = 0; i < 20; i++) assert.equal(new Set(vieleFragen(bank, 4).map((x) => x.id)).size, 4);
+});
+
+test("Ziehen: nie Gespieltes zuerst, dann das am längsten Vergangene, dieses Spiel zuletzt", () => {
+  const l = Array.from({ length: 8 }, (_, i) => mc(i, "lf1"));
+  const ohne = new Map([[l[0].id, 10], [l[1].id, 20], [l[2].id, 30], [l[3].id, 40], [l[4].id, Infinity]]);
+  for (let i = 0; i < 20; i++) {
+    const nr = zieh(l, 8, Math.random, ohne).map((a) => l.indexOf(a));
+    assert.deepEqual(nr.slice(0, 3).sort(), [5, 6, 7]);
+    assert.deepEqual(nr.slice(3, 5).sort(), [0, 1]);
+    assert.deepEqual(nr.slice(5, 7).sort(), [2, 3]);
+    assert.equal(nr[7], 4);
+  }
+});
+
+test("Gemeinsame Fragen: auch mit viel Gespieltem gleich viele je Beruf", () => {
+  const bank = Object.fromEntries([
+    ...Array.from({ length: 30 }, (_, i) => mc(i, "lf8", { topic: "Mikrofone und Funk" })),
+    ...Array.from({ length: 6 }, (_, i) => mc(i, "but2", { topic: "Mikrofone und Mischpulte" })),
+  ].map((a) => [a.id, a]));
+  const ohne = new Map(Array.from({ length: 6 }, (_, i) => [`mbut2-${i}`, i]));
+  const f = gemeinsameFragen(bank, ["vt", "but"], 8, { ohne });
+  assert.equal(f.filter((x) => x.id.startsWith("mbut2")).length, 4);
+  assert.equal(new Set(f.map((x) => x.id)).size, 8);
+});
+
+test("Spiele: Gespieltes kommt erst wieder, wenn alles dran war, auch nach einem Neustart und für andere Gegner", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  await u.freunde("k1", "k3");
+  const spielen = async (art, a, b) => {
+    const s = await u.ruf(a, "POST", "spiele", { art, gegner: [b] });
+    const { fragen } = await u.ruf(a, "POST", `spiele/${s.id}/start`, {});
+    for (const k of [a, b]) { await u.ruf(k, "POST", `spiele/${s.id}/start`, {}); await u.ruf(k, "POST", `spiele/${s.id}/antworten`, { antworten: fragen.map((f) => f.a), sek: 60, zeiten: [] }); }
+    u.vor(1);
+    return fragen.map((f) => f.id);
+  };
+  const erste = await spielen("leiter", "k1", "k2");
+  const zweite = await spielen("leiter", "k1", "k3");
+  assert.ok(!zweite.some((x) => erste.includes(x)), "k1 hatte die Fragen schon");
+  u.neustart();
+  const dritte = await spielen("leiter", "k2", "k1");
+  assert.ok(!dritte.some((x) => [...erste, ...zweite].includes(x)), "auch nach dem Neustart");
+  // Ohne die neue Datei wird sie aus den letzten Spielen aufgebaut
+  fs.rmSync(path.join(u.dir, "gespielt.json"));
+  u.neustart();
+  const vierte = await spielen("leiter", "k1", "k2");
+  assert.ok(!vierte.some((x) => [...erste, ...zweite, ...dritte].includes(x)));
+  // Zwei offene Spiele gleichzeitig teilen sich keine Fragen
+  const a = await u.ruf("k2", "POST", "spiele", { art: "leiter", gegner: ["k1"] }), b = await u.ruf("k2", "POST", "spiele", { art: "leiter", gegner: ["k1"] });
+  const ids = async (s) => (await u.ruf("k2", "POST", `spiele/${s.id}/start`, {})).fragen.map((f) => f.id);
+  const [x, y] = [await ids(a), await ids(b)];
+  assert.ok(!x.some((i) => y.includes(i)));
+  u.loesche("k1");
+  assert.ok(!("k1" in JSON.parse(fs.readFileSync(path.join(u.dir, "gespielt.json"), "utf8"))), "mit dem Konto gelöscht");
+});
+
+test("Rennen: nur beantwortete Fragen gelten als gespielt", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  const s = await u.ruf("k1", "POST", "spiele", { art: "rennen", gegner: ["k2"] });
+  const { fragen } = await u.ruf("k1", "POST", `spiele/${s.id}/start`, {});
+  await u.ruf("k1", "POST", `spiele/${s.id}/antworten`, { antworten: [fragen[0].a, fragen[1].a, "daneben"], zeiten: [1, 1, 1] });
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(u.dir, "gespielt.json"), "utf8")).k1).sort(), fragen.slice(0, 3).map((f) => f.id).sort());
 });
