@@ -30,6 +30,7 @@ import { APPS } from "./apps/index.js";
 import { erstelleLernen } from "./lernen.js";
 import { version as VERSION } from "../package.json";
 import { zitadelAusUmgebung } from "./zitadel.js";
+import { sendeJson } from "./komprimieren.js";
 
 const MAX_BODY = 20 * 1024 * 1024;
 
@@ -41,10 +42,7 @@ export const starteServer = ({ port = 3001, dataDir = "./data", authToken = "", 
   fs.mkdirSync(plansDir, { recursive: true });
   const planFile = (id) => path.join(plansDir, `${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.json`);
 
-  const json = (res, status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify(body));
-  };
+  const json = sendeJson;
   const lesen = (req, max = MAX_BODY) => new Promise((resolve, reject) => {
     let n = 0; const teile = [];
     req.on("data", (c) => { n += c.length; if (n > max) { reject(Object.assign(new Error("Zu groß"), { status: 413 })); req.destroy(); } else teile.push(c); });

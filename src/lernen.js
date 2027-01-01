@@ -46,6 +46,7 @@ import { erstellePool, wertGleich } from "./lernen-pool.js";
 import { erstelleZitadel } from "./zitadel.js";
 import { erstelleMitteilungen } from "./mitteilungen/index.js";
 import { erstelleAppUpdate } from "./app-update.js";
+import { erstelleSeite } from "./komprimieren.js";
 import { erstelleFreunde } from "./freunde/index.js";
 import { BERUFE, MOODLE_INHALTE, berufVon, istMoodle, moodleInhalt } from "./berufe.js";
 import { erstelleNutzung, geraetAus, geraetAngaben } from "./nutzung.js";
@@ -754,6 +755,9 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   const admin = (k) => { if (k.rolle !== "admin") throw fehler(403, "Nur für Admins"); };
   const superAdmin = (k) => { if (!istSuper(k)) throw fehler(403, "Nur für Super-Admins"); };
 
+  // Mit Zitadel: Anmelde-Skript direkt hinter <head>
+  const appSeite = erstelleSeite(datei("app.html"), (html) => (zitadel ? html.replace(/<head[^>]*>/i, (h) => h + zitadel.kopf) : html));
+
   const behandle = async (req, res, url, p, { json, lesen, ip }) => {
     if (zitadel && (await zitadel.behandle(req, res, url, p, { json, lesen }))) return true;
     // Dateien für die installierbare Web-App: Service Worker (offline), Manifest, Symbole mit Antje
@@ -775,10 +779,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
         res.end("Die Prüfungsplaner-App ist noch nicht auf dem Server. Ein Admin kann sie in der App unter Verwaltung hochladen oder app.html nach DATA_DIR/lernen/ kopieren.");
         return true;
       }
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
-      if (!zitadel) return fs.createReadStream(f).pipe(res), true;
-      // Mit Zitadel: Anmelde-Skript direkt hinter <head>
-      res.end(fs.readFileSync(f, "utf8").replace(/<head[^>]*>/i, (h) => h + zitadel.kopf));
+      await appSeite(req, res);
       return true;
     }
     if (p[0] !== "api" || p[1] !== "lernen") return false;
