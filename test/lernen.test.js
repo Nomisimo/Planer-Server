@@ -516,6 +516,11 @@ test("Web-App offline: Service Worker, Manifest und Antje-Symbole ohne Anmeldung
     assert.equal(sw.status, 200);
     assert.match(sw.body, /addEventListener\("fetch"/);
     assert.equal((await u.req("/lernen/icon-192.png")).status, 200);
+    // Bild und Ton: dieselbe App mit eigenem Symbol
+    const but = (await u.req("/lernen/manifest.webmanifest?beruf=but")).body;
+    assert.deepEqual({ ...but, icons: 0 }, { ...m, icons: 0 });
+    for (const i of but.icons) { assert.match(i.src, /-but\.png$/); assert.equal((await u.req(i.src)).status, 200); }
+    assert.deepEqual((await u.req("/lernen/manifest.webmanifest?beruf=xyz")).body, m);
     assert.equal((await u.req("/lernen/gibtsnicht.js")).status, 401);
   } finally {
     await u.ende();
