@@ -14,7 +14,7 @@ export const mische = (liste, zufall = Math.random) => {
 const text = (x) => String(x ?? "");
 const sichtbar = (a) => a && !a.verborgen && !a.zusatz && !a.kontext;
 const fest = (a) => !a.variablen && !/\{\{/.test(text(a.q) + (a.options || []).join(""));
-const auswahl = (a) => sichtbar(a) && a.type === "mc" && fest(a) && Array.isArray(a.options) && a.options.length >= 3 && new Set(a.options).size === a.options.length;
+export const auswahl = (a) => sichtbar(a) && a.type === "mc" && fest(a) && Array.isArray(a.options) && a.options.length >= 3 && new Set(a.options).size === a.options.length;
 
 // Kurz genug, um sie unter Zeitdruck zu lesen
 export const schnell = (a) => auswahl(a) && text(a.q).length <= 140 && a.options.every((o) => text(o).length <= 70);

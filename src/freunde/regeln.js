@@ -2,6 +2,7 @@
 //
 // Ein Spiel: { id, art, von, spieler: [konto], stand: "laeuft"|"fertig"|"abgelaufen", erstellt, bis, ergebnisse: { konto: {...} }, sieger: [konto] }
 //   blitzduell  abwechselnd: runden: [{ lf, fragen, antworten: { konto: [{ a, ok, sek }] } }], themen: [lf] zur Wahl
+//   brett       reihum, Stand in brett (brett.js)
 //   alle anderen: fragen, jede Person spielt für sich, Ergebnis { punkte, richtig, sek, … }
 export const ARTEN = {
   blitzduell: { name: "Blitzduell", max: 2 },
@@ -9,6 +10,7 @@ export const ARTEN = {
   stimmt: { name: "Stimmt das?", max: 20 },
   leiter: { name: "Karriereleiter", max: 20 },
   fachwort: { name: "Fachwort raten", max: 20 },
+  brett: { name: "Der Weg zur Show", max: 6 }, // eigene Regeln in brett.js
   ko: { name: "K.-o.-Duell", max: 2 }, // nur im Turnier
 };
 export const RUNDEN = 3;

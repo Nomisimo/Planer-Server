@@ -8,6 +8,7 @@ import { erstelleFreunde } from "../src/freunde/index.js";
 import { LIVE } from "../src/freunde/live.js";
 import { werten, ersteRunde, naechsteRunde, siegerVon } from "../src/freunde/regeln.js";
 import { schnell, tagesFragen, leiterFragen, duellThemen, aussagen, bereichVon } from "../src/freunde/aufgaben.js";
+import { wuerfeln, neuesBrett, beantworten, weitergeben, brettAnsicht } from "../src/freunde/brett.js";
 import { erstelleMitteilungen } from "../src/mitteilungen/index.js";
 import { pruefeZiel } from "../src/mitteilungen/kanaele/webpush.js";
 
@@ -659,4 +660,133 @@ test("Spiele: Aussehen für den Duell-Bildschirm nur unter Freunden", async () =
   const bei = async (k) => Object.fromEntries((await u.ruf(k, "POST", `spiele/${s.id}/start`)).spiel.spieler.map((p) => [p.name, p.avatar]));
   assert.deepEqual(await bei("k1"), { Anna: avatar, Ben: avatar, Cem: avatar });
   assert.deepEqual(await bei("k2"), { Anna: avatar, Ben: avatar, Cem: undefined });
+});
+
+// ---- Brettspiel „Der Weg zur Show“ ----
+const folge = (...w) => () => (w.length ? w.shift() : 0);
+const wurf = (n) => (n - 0.5) / 6;
+test("Brettspiel: Felder, Fragen, Pause und Ziel", () => {
+  const neu = (feld = 0, ids = ["a", "b"]) => { const b = neuesBrett(ids); b.spieler.a.feld = feld; return b; };
+  const nach = (feld, n, ...mehr) => { const b = neu(feld); wuerfeln(b, BANK, folge(wurf(n), ...mehr)); return [b.zuege[0].art, b.zuege[0].auf, b.zuege[0].nach, b.spieler.a.feld]; };
+  assert.deepEqual(nach(0, 2), ["leiter", 2, 10, 10]);
+  assert.deepEqual(nach(17, 1), ["kabel", 18, 11, 11]);
+  assert.deepEqual(nach(5, 2, 0.2), ["panne", 7, 4, 4]);
+  assert.deepEqual(nach(0, 3), ["frei", 3, 3, 3]);
+  assert.deepEqual(nach(25, 6), ["ziel", 27, 27, 27], "genau treffen muss man nicht");
+  // Frage: bleibt offen, die Lösung kommt erst nach der Antwort und nur zur Person selbst
+  const b = neu(0);
+  wuerfeln(b, BANK, folge(wurf(1)));
+  assert.deepEqual([b.zuege[0].art, b.zuege[0].nach], ["frage", undefined]);
+  const offen = brettAnsicht(b, ["a", "b"], "a");
+  assert.ok(offen.fragt && offen.frage.q && !("a" in offen.frage));
+  assert.equal(brettAnsicht(b, ["a", "b"], "b").frage, undefined);
+  beantworten(b, b.frage.a);
+  assert.deepEqual([b.spieler.a.feld, b.spieler.a.richtig, brettAnsicht(b, ["a", "b"], "a").frage.a], [3, 1, b.frage.a]);
+  const c = neu(11);
+  wuerfeln(c, BANK, folge(wurf(1)));
+  beantworten(c, "falsch 1");
+  assert.deepEqual([c.spieler.a.feld, c.zuege[0].ok], [12, false]);
+  // Kaffeepause: einmal übersprungen
+  const d = neu(11);
+  wuerfeln(d, BANK, folge(wurf(2)));
+  weitergeben(d, ["a", "b"], ["a", "b"]);
+  assert.equal(d.dran, "b");
+  wuerfeln(d, BANK, folge(wurf(3)));
+  weitergeben(d, ["a", "b"], ["a", "b"]);
+  assert.deepEqual([d.dran, d.zuege[1].ausgesetzt], ["b", ["a"]]);
+  wuerfeln(d, BANK, folge(wurf(2)));
+  weitergeben(d, ["a", "b"], ["a", "b"]);
+  assert.equal(d.dran, "a");
+});
+
+// Einen ganzen Zug spielen, Fragen richtig beantworten
+const brettZug = async (u, k, id) => {
+  const s = await u.ruf(k, "GET", `spiele/${id}`);
+  const nr = s.brett.nr + 1;
+  const n = await u.ruf(k, "POST", `spiele/${id}/wuerfeln`, { nr });
+  return n.brett.frage && n.brett.fragt && n.dran ? u.ruf(k, "POST", `spiele/${id}/antworten`, { nr, antwort: BANK[n.brett.frage.id].a }) : n;
+};
+test("Brettspiel gegen Freunde: reihum bis ins Ziel, mit Mitteilungen und Bilanz", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2"); await u.freunde("k1", "k3");
+  assert.equal((await u.ruf("k1", "GET", "freunde")).brett, true);
+  u.gemeldet.length = 0;
+  let s = await u.ruf("k1", "POST", "spiele", { art: "brett", gegner: ["k2", "k3"] });
+  const { id } = s;
+  assert.deepEqual(u.gemeldet.map((x) => x.slice(0, 2)), [["spiel-neu", "k2"], ["spiel-neu", "k3"]]);
+  assert.deepEqual(s.brett.spieler.map((p) => p.figur), ["antje", "fisch", "helm"]);
+  // Figur: nur eine freie und nur vor dem ersten Wurf
+  await assert.rejects(u.ruf("k2", "POST", `spiele/${id}/figur`, { figur: "antje" }), status(409));
+  await assert.rejects(u.ruf("k2", "POST", `spiele/${id}/figur`, { figur: "toString" }), status(400));
+  assert.equal((await u.ruf("k2", "POST", `spiele/${id}/figur`, { figur: "mikro" })).brett.spieler[1].figur, "mikro");
+  await assert.rejects(u.ruf("k2", "POST", `spiele/${id}/wuerfeln`, { nr: 1 }), status(409));
+  await assert.rejects(u.ruf("k4", "POST", `spiele/${id}/wuerfeln`, { nr: 1 }), status(404));
+  await assert.rejects(u.ruf("k1", "POST", `spiele/${id}/start`, {}), status(409)); // alte App: Hinweis statt Absturz
+  // Doppelt abgeschickt zählt einmal
+  const eins = await u.ruf("k1", "POST", `spiele/${id}/wuerfeln`, { nr: 1 });
+  const zwei = await u.ruf("k1", "POST", `spiele/${id}/wuerfeln`, { nr: 1 });
+  assert.deepEqual([zwei.brett.nr, zwei.brett.zuege], [1, eins.brett.zuege]);
+  if (eins.brett.fragt) {
+    await assert.rejects(u.ruf("k1", "POST", `spiele/${id}/wuerfeln`, { nr: 2 }), status(409));
+    await assert.rejects(u.ruf("k1", "POST", `spiele/${id}/antworten`, { nr: 1, antwort: "quatsch" }), status(400));
+    const r = await u.ruf("k1", "POST", `spiele/${id}/antworten`, { nr: 1, antwort: BANK[eins.brett.frage.id].a });
+    assert.deepEqual((await u.ruf("k1", "POST", `spiele/${id}/antworten`, { nr: 1, antwort: "falsch 1" })).brett.zuege, r.brett.zuege);
+  }
+  u.neustart();
+  for (let i = 0; i < 200; i++) {
+    s = await u.ruf("k1", "GET", `spiele/${id}`);
+    if (s.stand !== "laeuft") break;
+    await brettZug(u, ["k1", "k2", "k3"][s.brett.dran], id);
+    u.vor(0.1);
+  }
+  assert.equal(s.stand, "fertig");
+  const sieger = s.spieler.filter((p) => p.sieger);
+  assert.equal(sieger.length, 1);
+  assert.equal(sieger[0].ergebnis.punkte, 27);
+  assert.ok(u.gemeldet.some((x) => x[0] === "spiel-dran" && x[2].spielname === "Der Weg zur Show"));
+  assert.equal((await u.ruf("k1", "GET", "freunde/scoreboard")).liste.reduce((n, x) => n + x.siege, 0), 1);
+  await assert.rejects(u.ruf("k1", "POST", `spiele/${id}/wuerfeln`, { nr: 999 }), status(409));
+});
+
+test("Brettspiel: Frist überspringt, nach zweimal ist die Person raus, und wer zuschaut, wird nicht angestupst", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2"); await u.freunde("k1", "k3");
+  const { id } = await u.ruf("k1", "POST", "spiele", { art: "brett", gegner: ["k2", "k3"] });
+  u.gemeldet.length = 0;
+  await u.ruf("k2", "GET", `spiele/${id}`); // schaut zu
+  await brettZug(u, "k1", id);
+  assert.deepEqual(u.gemeldet, []);
+  u.vor(1 / 60); u.tick(); // hat doch zugemacht: eine Minute später kommt sie
+  assert.deepEqual(u.gemeldet.map((x) => x.slice(0, 2)), [["spiel-dran", "k2"]]);
+  u.vor(49); u.tick();
+  let s = await u.ruf("k1", "GET", `spiele/${id}`);
+  assert.deepEqual([s.brett.dran, s.brett.zuege.at(-1).art], [2, "verpasst"]);
+  u.vor(49); u.tick(); // k3 fehlt
+  await brettZug(u, "k1", id);
+  s = await u.ruf("k1", "GET", `spiele/${id}`);
+  if (s.brett.dran === 0) { await brettZug(u, "k1", id); }
+  u.vor(49); u.tick(); // k2 fehlt zum zweiten Mal
+  s = await u.ruf("k1", "GET", `spiele/${id}`);
+  assert.equal(s.spieler[1].abgelehnt, true);
+  // Steigt auch k3 aus, ist es ohne echte Gegner vorbei, und niemand gewinnt
+  await u.ruf("k3", "POST", `spiele/${id}/ablehnen`, {});
+  assert.equal((await u.ruf("k1", "GET", `spiele/${id}`)).stand, "abgelaufen");
+});
+
+test("Brettspiel zwischen Berufen: jede Person bekommt Fragen aus ihrem Beruf", async () => {
+  const bank = { ...BANK, ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => mc(i, "but2")).map((a) => [a.id, a])) };
+  const u = aufbau({ bank });
+  u.lern.k2 = { settings: { beruf: "but" }, lists: {} };
+  await u.freunde("k1", "k2");
+  const { id } = await u.ruf("k1", "POST", "spiele", { art: "brett", gegner: ["k2"] });
+  const lfs = [[], []];
+  for (let i = 0; i < 100; i++) {
+    const s = await u.ruf("k1", "GET", `spiele/${id}`);
+    if (s.stand !== "laeuft") break;
+    const k = s.brett.dran, nr = s.brett.nr + 1;
+    const n = await u.ruf("k" + (k + 1), "POST", `spiele/${id}/wuerfeln`, { nr });
+    if (n.brett.fragt) { lfs[k].push(n.brett.frage.lf); await u.ruf("k" + (k + 1), "POST", `spiele/${id}/antworten`, { nr, antwort: "falsch 1" }); }
+  }
+  assert.ok(lfs[0].length && lfs[1].length);
+  assert.ok(lfs[0].every((x) => !x.startsWith("but")) && lfs[1].every((x) => x === "but2"));
 });
