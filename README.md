@@ -134,7 +134,7 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 
 | Weg | Zweck |
 |---|---|
-| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen, gemischt, brett }`. `brett: true`: Dieser Server kann das Brettspiel gegen Freunde. `gemischt: true`: Dieser Server kann Spiele zwischen Berufen |
+| `GET /api/lernen/freunde` | `{ ich, freunde, anfragen: { rein, raus }, einstellungen, gemischt, brett, waben }`. `brett: true`: Dieser Server kann das Brettspiel gegen Freunde. `waben: true`: Dieser Server kann die Wortwabe gegen Freunde. `gemischt: true`: Dieser Server kann Spiele zwischen Berufen |
 | `GET …/freunde/suche?q=` | Namen ab drei Buchstaben, höchstens 10 Treffer, nur wer gefunden werden will |
 | `POST …/freunde/anfragen` | `{ konto }`. Hat die Person schon gefragt, sind beide gleich befreundet |
 | `POST/DELETE …/freunde/anfragen/:konto` | `{ annehmen }` beantworten, eigene zurückziehen |
@@ -144,7 +144,7 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 | `GET …/freunde/scoreboard?art=freunde\|global` | Punkte seit Montag, Serie, gewonnene Spiele |
 | `GET/POST …/challenge`, `POST …/challenge/wort` | Tages-Challenge und Wort des Tages, je ein Versuch |
 | `GET/POST …/spiele` | eigene Spiele, Freunde herausfordern `{ art, gegner: [ids] }` |
-| `POST …/spiele/:id/start`, `/thema`, `/antworten`, `/ablehnen` | Fragen holen, Thema wählen (Blitzduell), Antworten abgeben |
+| `POST …/spiele/:id/start`, `/thema`, `/antworten`, `/ablehnen` | Fragen holen, Thema wählen (Blitzduell), Antworten abgeben. Wortwabe (`art: "waben"`): `start` liefert `{ wort, sek }`, aus `wort` bestimmt die App die Buchstaben, abgegeben wird `{ punkte, woerter }` |
 | `POST …/spiele/:id/wuerfeln` (`{ nr }`), `/antworten` (`{ nr, antwort }`), `/figur` (`{ figur }`) | Brettspiel „Der Weg zur Show“ (`art: "brett"`, 2 bis 6 Personen): würfeln, Frage beantworten, vor dem ersten Wurf die Figur tauschen. `nr` ist die Nummer des Zugs, doppeltes Abschicken zählt einmal. Je Zug 48 Stunden, danach ist die nächste Person dran. Wer zweimal hintereinander fehlt, ist raus |
 | `POST …/turniere`, `…/turniere/:id/annehmen`, `/ablehnen`, `/starten` | K.-o.-Runde für 2 bis 8 Personen |
 | `GET …/live` | Live-Quiz: wie viele Fragen einstellbar sind und wie viele es je Lernfeld und Thema gibt |

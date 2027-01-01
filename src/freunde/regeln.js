@@ -10,12 +10,13 @@ export const ARTEN = {
   stimmt: { name: "Stimmt das?", max: 20 },
   leiter: { name: "Karriereleiter", max: 20 },
   fachwort: { name: "Fachwort raten", max: 20 },
+  waben: { name: "Wortwabe", max: 20 }, // Buchstaben und Wortliste liegen in der App, alle bekommen dieselben
   brett: { name: "Der Weg zur Show", max: 6 }, // eigene Regeln in brett.js
   ko: { name: "K.-o.-Duell", max: 2 }, // nur im Turnier
 };
 export const RUNDEN = 3;
 export const FRAGEN = 3;
-export const SEK = { blitzduell: 20, ko: 20, rennen: 20, leiter: 45, stimmt: 60 }; // je Frage, bei „Stimmt das?“ für alles
+export const SEK = { blitzduell: 20, ko: 20, rennen: 20, leiter: 45, stimmt: 60, waben: 180 }; // je Frage, bei „Stimmt das?“ und Wortwabe für alles
 export const SICHER = [8, 4]; // Sprossen, auf die man bei einem Fehler zurückfällt
 export const VERSUCHE = 6;
 
@@ -29,6 +30,12 @@ export const werten = (spiel, b = {}) => {
     const geschafft = b.geschafft === true;
     const versuche = Math.max(1, Math.min(VERSUCHE, Math.round(Number(b.versuche)) || VERSUCHE));
     return { punkte: geschafft ? VERSUCHE + 1 - versuche : 0, versuche, geschafft, sek: sekunden(b.sek, 3600), richtig: geschafft ? 1 : 0 };
+  }
+  if (spiel.art === "waben") {
+    const zahl = (n, max) => (Number.isInteger(n) && n >= 0 ? Math.min(max, n) : null);
+    const punkte = zahl(b.punkte, 2000), woerter = zahl(b.woerter, 200);
+    if (punkte === null || woerter === null) return null;
+    return { punkte: woerter ? punkte : 0, richtig: woerter, sek: SEK.waben };
   }
   const liste = Array.isArray(b.antworten) ? b.antworten.slice(0, spiel.fragen.length) : null;
   if (!liste) return null;

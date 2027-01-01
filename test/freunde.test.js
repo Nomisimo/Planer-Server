@@ -221,6 +221,23 @@ test("Spiele für mehrere: alle bekommen dieselben Fragen, Ergebnisse erst nach 
   assert.equal((await u.ruf("k1", "GET", "spiele")).spiele.length, 0, "alte Spiele räumt der Server weg");
 });
 
+test("Wortwabe: gleicher Schlüssel für alle, mehr Punkte gewinnen, Unsinn zählt nicht", async () => {
+  const u = aufbau();
+  await u.freunde("k1", "k2");
+  assert.equal((await u.ruf("k1", "GET", "freunde")).waben, true);
+  const s = await u.ruf("k1", "POST", "spiele", { art: "waben", gegner: ["k2"] });
+  const a = await u.ruf("k1", "POST", `spiele/${s.id}/start`);
+  const b = await u.ruf("k2", "POST", `spiele/${s.id}/start`);
+  assert.equal(a.wort, b.wort);
+  assert.equal(a.sek, 180);
+  for (const x of [{}, { punkte: "9", woerter: 1 }, { punkte: -1, woerter: 1 }]) await assert.rejects(u.ruf("k1", "POST", `spiele/${s.id}/antworten`, x), status(400));
+  await u.ruf("k1", "POST", `spiele/${s.id}/antworten`, { punkte: 31, woerter: 6 });
+  assert.equal((await u.ruf("k2", "GET", `spiele/${s.id}`)).spieler[0].ergebnis, undefined);
+  const z = await u.ruf("k2", "POST", `spiele/${s.id}/antworten`, { punkte: 12, woerter: 8 });
+  assert.equal(z.stand, "fertig");
+  assert.deepEqual(z.spieler.map((p) => [p.ergebnis.punkte, p.ergebnis.richtig, p.sieger]), [[31, 6, true], [12, 8, false]]);
+});
+
 test("K.-o.-Runde: zu zweit ein Duell, sonst Turnier mit Freilos, Fristen und Sieger", async () => {
   const u = aufbau();
   for (const k of ["k2", "k3", "k4", "k5"]) await u.freunde("k1", k);

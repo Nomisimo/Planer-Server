@@ -153,6 +153,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     },
     einstellungen: einstellungen(k),
     brett: true, // Brettspiel gegen Freunde
+    waben: true, // Wortwabe gegen Freunde
     gemischt: true, // Spiele zwischen Berufen: Die App bietet sie nur an, wenn der Server sie kennt
   });
   // Punkte der laufenden Woche. Freunde stehen immer zusammen, global nur mit Zustimmung.
@@ -419,6 +420,7 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     }
     if (!s.gestartet[k]) { s.gestartet[k] = uhr().toISOString(); sichereSpiele(); }
     if (s.art === "fachwort") return { spiel: zeige(s, k), wort: s.id, versuche: VERSUCHE };
+    if (s.art === "waben") return { spiel: zeige(s, k), wort: s.id, sek: SEK.waben };
     return { spiel: zeige(s, k), sek: SEK[s.art], fragen: fragenFuer(s, k) };
   };
   const antworten = (s, k, b) => {
