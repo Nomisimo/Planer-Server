@@ -436,6 +436,23 @@ test("Beschriften und Lösungsgrafik: Felder werden geprüft, Lösungsgrafik zä
   } finally { await u.ende(); }
 });
 
+test("Verbinden: Paare werden geprüft, die Lösung entsteht aus den Paaren", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    const v = { id: "x.momo.vb", type: "verbinden", lf: "lf1", topic: "Leitungen", q: "Verbinde", a: "falsch", paare: [{ l: "V", r: "PVC" }, { l: "R", r: "Gummi" }], options: ["Silikon"] };
+    const kaputt = [[{ l: "V", r: "PVC" }], [{ l: "V", r: "PVC" }, { l: "V", r: "Gummi" }], [{ l: "V", r: "PVC" }, { l: "R", r: "" }], [{ l: "V", r: "PVC" }, { l: "R", r: "PVC" }]].map((paare, i) => ({ ...v, id: "x.momo.k" + i, paare }));
+    const imp = await u.frei("/api/lernen/aufgaben/import", { aufgaben: [v, ...kaputt] }, admin);
+    assert.equal(imp.body.neu, 1);
+    assert.equal(imp.body.fehlerhaft.length, 4);
+    await u.frei("/api/lernen/aufgaben/x.momo.vb", { aufgabe: { paare: [...v.paare, { l: "N", r: "Chloropren" }] } }, admin, "PUT");
+    const t = await u.aufgabe("x.momo.vb", admin);
+    assert.equal(t.version, 2);
+    assert.equal(t.a, "V → PVC · R → Gummi · N → Chloropren");
+    assert.deepEqual(t.options, ["PVC", "Gummi", "Chloropren", "Silikon"]);
+  } finally { await u.ende(); }
+});
+
 test("Bilder als Antworten: Kennungen und sauberes SVG bleiben, Skripte nicht, der Lernstand bleibt", async () => {
   const u = await umgebung();
   try {

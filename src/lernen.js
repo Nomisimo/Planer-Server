@@ -113,14 +113,14 @@ const istSuper = (k) => k.rolle === "admin" && k.super === true;
 const oeffentlich = (k) => ({ id: k.id, name: k.name, rolle: k.rolle, ...(istSuper(k) ? { super: true } : {}), moodle: darfMoodle(k), erstellt: k.erstellt });
 
 // Nur diese Felder einer Aufgabe speichert der Server.
-const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "optionBilder", "felder", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg", "zusatz"];
+const FELDER = ["type", "lf", "topic", "q", "a", "options", "erkl", "calc", "formula", "diagram", "dd", "bild", "bildLoesung", "optionBilder", "felder", "paare", "kontext", "quelle", "check", "ergebnis", "variablen", "berechnet", "bedingung", "autor", "agent", "src", "stateId", "varianten", "niveau", "lexikon", "rechenweg", "zusatz"];
 const ID = /^[\w.-]{1,80}$/;
 const MAX_AUFGABE = 200_000;
 const saubereAufgabe = (a) => {
   if (!a || typeof a !== "object") throw fehler(400, "Aufgabe fehlt");
   const out = {};
   for (const f of FELDER) if (a[f] !== undefined && a[f] !== null) out[f] = a[f];
-  if (!["mc", "card", "open", "beschriften"].includes(out.type)) throw fehler(400, "Typ muss mc, card, open oder beschriften sein");
+  if (!["mc", "card", "open", "beschriften", "verbinden"].includes(out.type)) throw fehler(400, "Typ muss mc, card, open, beschriften oder verbinden sein");
   if (out.type === "beschriften") {
     const f = out.felder;
     if (!out.bild || !Array.isArray(f) || f.length < 2 || f.length > 12) throw fehler(400, "Beschriften braucht eine Grafik und 2 bis 12 Felder");
@@ -131,6 +131,16 @@ const saubereAufgabe = (a) => {
     });
     out.options = [...new Set([...out.felder.map((x) => x.a), ...(Array.isArray(out.options) ? out.options.map((o) => String(o).slice(0, 60)) : [])])].slice(0, 18);
   } else delete out.felder;
+  // Verbinden: links ein Begriff (l), rechts sein Gegenstück (r). Die Lösung als Text ergibt sich aus den Paaren.
+  if (out.type === "verbinden") {
+    const p = (Array.isArray(out.paare) ? out.paare : []).map((x) => ({ l: String((x && x.l) || "").trim().slice(0, 200), r: String((x && x.r) || "").trim().slice(0, 120) }));
+    if (p.length < 2 || p.length > 8 || p.some((x) => !x.l || !x.r)) throw fehler(400, "Verbinden braucht 2 bis 8 Paare mit l und r");
+    if (new Set(p.map((x) => x.l)).size < p.length) throw fehler(400, "Links steht etwas doppelt");
+    if (new Set(p.map((x) => x.r)).size < 2) throw fehler(400, "Rechts braucht es mindestens zwei verschiedene Gegenstücke");
+    out.paare = p;
+    out.a = p.map((x) => `${x.l} → ${x.r}`).join(" · ");
+    out.options = [...new Set([...p.map((x) => x.r), ...(Array.isArray(out.options) ? out.options.map((o) => String(o).trim().slice(0, 120)).filter(Boolean) : [])])].slice(0, 10);
+  } else delete out.paare;
   // Verweise ins Lexikon (App 0.8.0) und Rechenweg (App 0.8.2): nur kurze Schlüssel
   if (out.lexikon !== undefined) {
     out.lexikon = Array.isArray(out.lexikon) ? [...new Set(out.lexikon.filter((x) => typeof x === "string" && /^[\w.-]{1,80}$/.test(x)))].slice(0, 20) : [];
