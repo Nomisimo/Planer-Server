@@ -1,6 +1,7 @@
 // Live-Quiz: Alle spielen gleichzeitig mit einem Code. Läuft nur im Speicher, nach einem Neustart des Servers ist es weg.
 // Die App fragt jede Sekunde nach dem Stand. Der Ablauf hängt nur an der Uhr des Servers, niemand muss weiterschalten.
 import crypto from "node:crypto";
+import { schluessel } from "./aufgaben.js";
 
 // fragen: Vorgabe, einstellbar von min bis max
 export const LIVE = { fragen: 10, minFragen: 5, maxFragen: 50, sek: 20, bereit: 3, loesung: 7, max: 40, weg: 8, stunden: 2 };
@@ -13,7 +14,7 @@ const anzahlAus = (n) => (Number.isInteger(n) ? Math.min(LIVE.maxFragen, Math.ma
 // oder, wenn verschiedene zusammen spielen, nur aus gemeinsamer Technik. Ein Quiz zu einem Lernfeld (berufVon) bleibt bei dessen Fragen.
 // Wer den Beruf nicht lernt, bekommt erst eine Warnung (409, grund „beruf:<lf>“) und spielt mit { trotzdem: true } mit.
 // Berufe, die eine Person noch nicht sehen darf (darf), bleiben ihr auch hier verborgen.
-export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", berufVon = () => null, darf = () => true, bild = () => ({}), fertig = () => {} }) => {
+export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", berufVon = () => null, darf = () => true, bild = () => ({}), gestellt = () => {}, fertig = () => {} }) => {
   const quiz = new Map();
   const ms = () => uhr().getTime();
 
@@ -25,7 +26,7 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", beru
     return q;
   };
   const frageStarten = (q, nr, ab) => { q.nr = nr; q.phase = "frage"; q.ab = ab + LIVE.bereit * 1000; q.bis = q.ab + LIVE.sek * 1000; };
-  const aufloesen = (q, wann) => { q.phase = "loesung"; q.bis = wann + LIVE.loesung * 1000; };
+  const aufloesen = (q, wann) => { q.phase = "loesung"; q.bis = wann + LIVE.loesung * 1000; gestellt([...q.spieler.keys()], [q.fragen[q.nr]]); };
 
   // Weiterschalten, falls die Zeit um ist oder alle geantwortet haben, die noch dabei sind
   const weiter = (q) => {
@@ -49,7 +50,7 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", beru
 
   const berufeIn = (q) => [...new Set([...q.spieler.keys()].map(beruf))];
   // Im Warteraum zieht jede Änderung an den Berufen neu, damit dort steht, wie viele Fragen es wirklich werden
-  const ziehen = (q) => { q.fragen = fragenZiehen(q.anzahl, q.lf, q.spieler.size ? berufeIn(q) : [beruf(q.chef)], q.ohne); };
+  const ziehen = (q) => { q.fragen = fragenZiehen(q.anzahl, q.lf, q.spieler.size ? berufeIn(q) : [beruf(q.chef)], q.ohne, q.spieler.size ? [...q.spieler.keys()] : [q.chef]); };
   const gemischt = (q) => !berufVon(q.lf) && berufeIn(q).length > 1;
   // „Nochmal spielen“: die jüngste Runde, die aus diesem Quiz entstanden ist
   const juengste = (q) => {
@@ -94,7 +95,7 @@ export const erstelleLive = ({ uhr, fragenZiehen, name, beruf = () => "vt", beru
     if (q.phase !== "ende") throw fehler(409, "Das Quiz läuft noch");
     const n = juengste(q);
     if (n.phase !== "ende") return beitreten(n.code, k, { trotzdem: true });
-    const neu = neuesQuiz(k, { lf: n.lf, anzahl: n.anzahl, runde: n.runde + 1, ohne: new Set([...n.ohne, ...n.fragen.map((f) => f.id)]) });
+    const neu = neuesQuiz(k, { lf: n.lf, anzahl: n.anzahl, runde: n.runde + 1, ohne: new Set([...n.ohne, ...n.fragen.map(schluessel)]) });
     n.weiter = neu.code;
     return neu;
   };

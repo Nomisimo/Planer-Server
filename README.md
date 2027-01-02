@@ -130,6 +130,8 @@ Code: `src/freunde/`. Alle Fragen zieht der Server aus den freigegebenen Aufgabe
 - Spielen verschiedene Berufe zusammen: Im Blitzduell, in der K.-o.-Runde und im Live-Quiz bekommen alle dieselben Fragen, nur aus Technik, die alle lernen (Ton, Licht, Kamera und Video, Netzwerk, Elektrotechnik, Liste `GEMEINSAM` in `src/freunde/aufgaben.js`). Bei Letzter im Rennen, Stimmt das? und Karriereleiter kommen die Fragen aus dem eigenen Beruf, für alle gleich schwer. Im Brettspiel bekommt jede Person Fragen aus dem eigenen Beruf. Die Tages-Challenge hat jeder Beruf für sich.
 - `DATA_DIR/lernen/freunde.json`: Freundschaften, Anfragen, Zustimmungen (`global`, `suchbar`, `zeigen`) und gewonnene Spiele. Steht in der Sicherung.
 - `DATA_DIR/lernen/spiele.json`: laufende Spiele, K.-o.-Runden und die Tages-Challenge. Beendete Spiele verschwinden nach 14 Tagen. Nicht in der Sicherung. Das Live-Quiz liegt nur im Speicher.
+- `DATA_DIR/lernen/gespielt.json`: wann eine Person welche Frage zuletzt in einem Spiel hatte, höchstens 1500 je Person. Neue Spiele nehmen zuerst Fragen, die noch niemand in der Gruppe hatte, danach die am längsten vergangenen. Nicht in der Sicherung.
+- Zur Auswahl stehen kurze Auswahlfragen, auch mit kurzer Ausgangslage, und Verbinden-Aufgaben: Aus jedem Paar wird eine Frage, die falschen Antworten sind die anderen rechten Seiten derselben Aufgabe (`spielbar` in `src/freunde/aufgaben.js`).
 - Freunde sehen Name, Outfit, Serie, Wochenpunkte, Tagesziel und Spielergebnisse. Sonst verlässt nichts aus dem Lernstand das Konto.
 
 | Weg | Zweck |
