@@ -94,6 +94,8 @@ Aus dem Internet nur über HTTPS (Reverse-Proxy), sonst gehen Passwörter im Kla
 |---|---|
 | `POST /api/lernen/anmelden` | `{ name, passwort }` → `{ token, konto }` |
 | `GET /api/lernen/ich`, `POST /api/lernen/abmelden`, `POST /api/lernen/passwort` | eigenes Konto |
+| `GET /api/lernen/ich/daten` | Auskunft: alles, was zum eigenen Konto gespeichert ist, ohne Passwort-Hash und Schlüssel. Von anderen steht nur der Name drin |
+| `DELETE /api/lernen/ich` | eigenes Konto löschen: `{ passwort }`, bei Konten ohne eigenes Passwort (Zitadel) `{ name }`. Meldungen und Verlauf bleiben ohne Namen. Der letzte Admin und der letzte Super-Admin können sich nicht löschen. `GET /api/lernen/ich` liefert `selbst`, wenn der Server beides kann |
 | `GET /api/lernen/stand` | Zähler für Aufgaben und eigenen Lernstand (zum Abfragen auf Änderungen), `spiele`: offene Spiele, Einladungen und Freundschaftsanfragen |
 | `GET /api/lernen/aufgaben` | alle Aufgaben mit Version und Sternen, Korrektur-Log, eigene Sterne |
 | `POST /api/lernen/aufgaben/:id/bewertung` | `{ sterne: 1..5 }`, `0` nimmt die eigene Bewertung zurück |

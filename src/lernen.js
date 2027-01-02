@@ -768,6 +768,59 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
   // Mit Zitadel: Anmelde-Skript direkt hinter <head>
   const appSeite = erstelleSeite(datei("app.html"), (html) => (zitadel ? html.replace(/<head[^>]*>/i, (h) => h + zitadel.kopf) : html));
 
+  // ---- Auskunft und Löschen eines Kontos ----
+  const auskunft = (k) => {
+    const f = fortschritt(k.id);
+    const { meldungen, verlauf } = pool.auskunft(k);
+    return {
+      stand: new Date().toISOString(),
+      konto: { ...oeffentlich(k), anmeldung: [...(k.hash ? ["Name und Passwort"] : []), ...(k.zitadel ? ["Anmeldedienst"] : [])], ...(k.zitadel ? { anmeldedienstNummer: k.zitadel } : {}) },
+      anmeldungen: anmeldungen(k.id),
+      lernstand: { einstellungen: f.settings, ...f.lists },
+      sterne: meineSterne(k),
+      meldungen,
+      aenderungen: verlauf,
+      freunde: freunde.auskunft(k.id),
+      moodle: moodle.auskunft(k.id),
+      mitteilungen: mitteilungen.geraeteVon(k.id),
+    };
+  };
+  const GELOESCHT = "Gelöschtes Konto";
+  const kontoLoeschen = (z) => {
+    konten = konten.filter((x) => x.id !== z.id);
+    for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id) delete tokens[h];
+    cache.delete(z.id);
+    for (const [id, b] of Object.entries(bewertungen)) { delete b[z.id]; if (!Object.keys(b).length) delete bewertungen[id]; }
+    sichereBewertungen();
+    fs.rmSync(fortschrittDatei(z.id), { force: true });
+    moodle.trennen(z.id);
+    mitteilungen.kontoEntfernen(z.id);
+    freunde.kontoEntfernen(z.id);
+    // Aufgaben, Meldungen und Verlauf bleiben, der Name darin nicht
+    pool.kontoEntfernen(z, GELOESCHT);
+    for (const a of Object.values(bank.aufgaben)) {
+      if (a.vonId ? a.vonId === z.id : a.von === z.name) { a.von = GELOESCHT; delete a.vonId; }
+      if (a.geaendertVon === z.name) a.geaendertVon = GELOESCHT;
+    }
+    for (const x of bank.korrekturen) if (x.von === z.name) x.von = GELOESCHT;
+    sichereBank();
+    sichereKonten(); sichereTokens();
+  };
+  const selbstLoeschen = (k, { passwort, name } = {}, ip) => {
+    if (k.rolle === "admin" && konten.filter((x) => x.rolle === "admin").length < 2) throw fehler(409, "Du bist der letzte Admin. Mach zuerst jemand anderen zum Admin.");
+    if (istSuper(k) && konten.filter(istSuper).length < 2) throw fehler(409, "Du bist der letzte Super-Admin. Mach zuerst jemand anderen zum Super-Admin.");
+    if (k.hash) {
+      const jetzt = Date.now();
+      const f = (fehlversuche.get(ip) || []).filter((t) => jetzt - t < 15 * 60_000);
+      if (f.length >= FEHLVERSUCHE) throw fehler(429, "Zu viele Fehlversuche. Warte 15 Minuten.");
+      if (!pruefePasswort(k, typeof passwort === "string" ? passwort : "")) {
+        fehlversuche.set(ip, [...f, jetzt]);
+        throw fehler(403, "Das Passwort stimmt nicht");
+      }
+    } else if (String(name || "").trim().toLowerCase() !== k.name.toLowerCase()) throw fehler(403, "Der Name stimmt nicht");
+    kontoLoeschen(k);
+  };
+
   const behandle = async (req, res, url, p, { json, lesen, ip }) => {
     if (zitadel && (await zitadel.behandle(req, res, url, p, { json, lesen }))) return true;
     // Dateien für die installierbare Web-App: Service Worker (offline), Manifest, Symbole mit Antje
@@ -809,8 +862,14 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       sichereTokens();
       return json(res, 200, { ok: true }), true;
     }
+    // Auskunft über die eigenen Daten und das eigene Konto löschen
+    if (r[0] === "ich" && r[1] === "daten" && m === "GET") return json(res, 200, auskunft(k)), true;
+    if (r[0] === "ich" && r.length === 1 && m === "DELETE") {
+      selbstLoeschen(k, (await lesen(req)) || {}, ip);
+      return json(res, 200, { ok: true }), true;
+    }
     if (r[0] === "ich" && m === "GET") geraetMerken(req, url.searchParams);
-    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true, superAdmin: true, berufe: offeneBerufe() }), true;
+    if (r[0] === "ich" && m === "GET") return json(res, 200, { konto: oeffentlich(k), freigabe: true, superAdmin: true, berufe: offeneBerufe(), selbst: { passwort: !!k.hash } }), true;
     if (r[0] === "passwort" && m === "POST") {
       const b = (await lesen(req)) || {};
       // Wer über Zitadel kam und noch kein Passwort hat, setzt eins ohne altes (z. B. für die PC-App)
@@ -927,16 +986,7 @@ export const erstelleLernen = ({ dataDir, adminName = "", adminPasswort = "", mo
       }
       if (r.length === 2 && m === "DELETE") {
         if (z.id === k.id) throw fehler(409, "Das eigene Konto lässt sich nicht löschen");
-        konten = konten.filter((x) => x.id !== z.id);
-        for (const [h, t] of Object.entries(tokens)) if (t.konto === z.id) delete tokens[h];
-        cache.delete(z.id);
-        for (const [id, b] of Object.entries(bewertungen)) { delete b[z.id]; if (!Object.keys(b).length) delete bewertungen[id]; }
-        sichereBewertungen();
-        fs.rmSync(fortschrittDatei(z.id), { force: true });
-        moodle.trennen(z.id);
-        mitteilungen.kontoEntfernen(z.id);
-        freunde.kontoEntfernen(z.id);
-        sichereKonten(); sichereTokens();
+        kontoLoeschen(z);
         return json(res, 200, { ok: true }), true;
       }
     }

@@ -459,10 +459,36 @@ export const erstellePool = ({ dir, lies, atomar, fehler, neueId, ID, FELDER, sa
     if (zeilen.length) atomar(verlaufDatei, [...alt, ...zeilen].sort((x, y) => String(x.zeit).localeCompare(String(y.zeit))).map((z) => JSON.stringify(z) + "\n").join(""));
   };
 
+  // ---- Auskunft und Löschen eines Kontos ----
+  const istVon = (e, k) => (e.vonId ? e.vonId === k.id : e.von === k.name);
+  const auskunft = (k) => ({
+    meldungen: liste.filter((e) => istVon(e, k)).map(({ vonId, ...e }) => ({ ...e, ...(MIT_PAKET.includes(e.art) ? { inhalt: lies(paketDatei(e.id), null) } : {}) })),
+    verlauf: verlaufZeilen().map(parse).filter((z) => z && [z.von, z.bearbeitet, z.freigabe].includes(k.name)),
+  });
+  // Einträge und Änderungen bleiben für die Pflege der Aufgaben, aber ohne den Namen
+  const kontoEntfernen = (k, ersatz) => {
+    for (const e of liste) {
+      if (istVon(e, k)) Object.assign(e, { von: ersatz, vonId: "geloescht" });
+      if (e.bearbeitet === k.name) e.bearbeitet = ersatz;
+      if (e.entschieden && e.entschieden.von === k.name) e.entschieden.von = ersatz;
+    }
+    sichern();
+    let anders = false;
+    const zeilen = verlaufZeilen().map((t) => {
+      const z = parse(t);
+      const felder = z ? ["von", "bearbeitet", "freigabe"].filter((f) => z[f] === k.name) : [];
+      if (!felder.length) return t;
+      anders = true;
+      for (const f of felder) z[f] = ersatz;
+      return JSON.stringify(z);
+    });
+    if (anders) atomar(verlaufDatei, zeilen.map((z) => z + "\n").join(""));
+  };
+
   return {
     aufgabeAendern, aufgabeNeu, aufgabeSichtbar, melden, importieren, lexikonAendern, inhaltAendern,
     freigeben, ablehnen, erledigt, einzeln, sichtbar, verlauf, verlaufGesamt,
     anzahlOffen: () => liste.filter((e) => !e.erledigt).length,
-    sichere, pruefe, neueMeldungen, zusammenfuehren,
+    sichere, pruefe, neueMeldungen, zusammenfuehren, auskunft, kontoEntfernen,
   };
 };

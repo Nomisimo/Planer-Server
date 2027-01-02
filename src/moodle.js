@@ -231,5 +231,7 @@ export const erstelleMoodle = ({ dir, basisUrl = "", links = () => [], kurse = (
     return false;
   };
 
-  return { behandle, trennen };
+  // Auskunft: was hier zum verbundenen Moodle-Konto liegt, der Schlüssel selbst bleibt geheim
+  const auskunft = (konto) => (zugaenge[konto] ? { url: zugaenge[konto].url, name: zugaenge[konto].name, seit: zugaenge[konto].seit } : null);
+  return { behandle, trennen, auskunft };
 };
