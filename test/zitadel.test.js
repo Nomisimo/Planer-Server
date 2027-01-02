@@ -99,6 +99,7 @@ test("Zitadel: zweites Konto ist kein Admin, gleicher Name bekommt Zusatz", asyn
     assert.equal((await weg("lea")).status, 403);
     assert.equal((await weg("lea 2")).status, 200);
     assert.equal((await u.req("/api/lernen/ich", b.token)).status, 401);
+    delete konto.claims.nonce; // neue Anmeldung, neuer Einmal-Wert
     const c = await u.anmelden();
     assert.notEqual((await u.req("/api/lernen/ich", c.token)).body.konto.id, ich.id);
   } finally { await u.ende(); }
