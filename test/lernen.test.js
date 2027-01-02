@@ -693,3 +693,74 @@ test("Zusammenführen: XP und Flamme gehen nicht verloren, wenn das Ziel schon E
     assert.deepEqual([st.gamification.xp, st.gamification.streak, st.gamification.lastStreakDate, st.gamification.bestCombo], [4020, 10, "2026-12-21", 12]);
   } finally { await b.ende(); }
 });
+
+test("Auskunft und Konto selbst löschen: alles drin, danach ist nichts mehr da und der Name ist überall weg", async () => {
+  const u = await umgebung();
+  try {
+    const admin = await u.anmelden("Momo", "geheim-123");
+    for (const n of ["Zoë Selbst", "Tim"]) assert.equal((await u.post("/api/lernen/konten", { name: n, passwort: "lernen-123" }, admin)).status, 201);
+    const zoe = await u.anmelden("Zoë Selbst", "lernen-123"), zoe2 = await u.anmelden("Zoë Selbst", "lernen-123"), tim = await u.anmelden("Tim", "lernen-123");
+    const ich = (await u.req("/api/lernen/ich", { token: zoe })).body;
+    assert.deepEqual(ich.selbst, { passwort: true });
+    const timId = (await u.req("/api/lernen/ich", { token: tim })).body.konto.id, id = ich.konto.id;
+    await u.frei("/api/lernen/aufgaben", { aufgabe: { id: "s1", type: "card", lf: "lf1", topic: "T", q: "Frage?", a: "Antwort" } }, admin);
+    await u.post("/api/lernen/aufgaben/s1/bewertung", { sterne: 4 }, zoe);
+    await u.post("/api/lernen/fortschritt", { aenderungen: [{ liste: "state", id: "s1", wert: { last: "x" } }], settings: { examDay: "2027-05-11" } }, zoe);
+    const offen = (await u.post("/api/lernen/meldungen", { aufgabe: "s1", text: "Tippfehler" }, zoe)).body;
+    await u.post("/api/lernen/freunde/anfragen", { konto: timId }, zoe);
+    await u.post(`/api/lernen/freunde/anfragen/${id}`, { annehmen: true }, tim);
+    assert.equal((await u.post("/api/lernen/spiele", { art: "stimmt", gegner: [timId] }, zoe)).status < 500, true);
+    // Zoë hat auch eine Aufgabe geändert: Meldung mit Vorschlag, freigegeben
+    const m = (await u.post("/api/lernen/meldungen", { aufgabe: "s1", text: "besser", vorschlag: { a: "Neue Antwort" } }, zoe)).body;
+    assert.equal((await u.post(`/api/lernen/meldungen/${m.id}/freigeben`, {}, admin)).status, 200);
+
+    const d = (await u.req("/api/lernen/ich/daten", { token: zoe })).body;
+    assert.equal(d.konto.name, "Zoë Selbst");
+    assert.deepEqual(d.konto.anmeldung, ["Name und Passwort"]);
+    assert.equal(d.anmeldungen.length, 2);
+    assert.equal(d.lernstand.einstellungen.examDay, "2027-05-11");
+    assert.ok(d.lernstand.state.s1);
+    assert.deepEqual(d.sterne, { s1: 4 });
+    assert.equal(d.meldungen.length, 2);
+    assert.equal(d.aenderungen.length, 1);
+    assert.equal(d.freunde.freunde[0].name, "Tim");
+    const text = JSON.stringify(d);
+    assert.ok(!text.includes(timId) && !/"(hash|salt|token)"/.test(text), "keine fremden Nummern, keine Geheimnisse");
+    assert.equal((await u.req("/api/lernen/ich/daten")).status, 401);
+    assert.deepEqual((await u.req("/api/lernen/ich/daten", { token: tim })).body.sterne, {});
+
+    // Nur mit dem richtigen Passwort
+    assert.equal((await u.post("/api/lernen/ich", {}, zoe, "DELETE")).status, 403);
+    assert.equal((await u.post("/api/lernen/ich", { passwort: "falsch-123" }, zoe, "DELETE")).status, 403);
+    assert.equal((await u.post("/api/lernen/ich", { name: "Zoë Selbst" }, zoe, "DELETE")).status, 403);
+    assert.equal((await u.post("/api/lernen/ich", { passwort: "lernen-123" }, zoe, "DELETE")).status, 200);
+
+    for (const t of [zoe, zoe2]) assert.equal((await u.req("/api/lernen/ich", { token: t })).status, 401);
+    assert.equal(await u.anmelden("Zoë Selbst", "lernen-123"), undefined);
+    assert.equal((await u.req("/api/lernen/freunde", { token: tim })).body.freunde.length, 0);
+    assert.ok((await u.req("/api/lernen/meldungen", { token: admin })).body.some((x) => x.id === offen.id && x.von === "Gelöschtes Konto"), "offene Meldung bleibt ohne Namen");
+    assert.equal((await u.aufgabe("s1", admin)).a, "Neue Antwort");
+    await u.neustart();
+    // In keiner Datei steht noch der Name. Die Kontonummer bleibt nur in Spielen mit anderen, die nach 14 Tagen verschwinden.
+    const alle = fs.readdirSync(path.join(u.dataDir, "lernen"), { recursive: true }).map((f) => path.join(u.dataDir, "lernen", f)).filter((f) => fs.statSync(f).isFile());
+    for (const f of alle) {
+      const t = fs.readFileSync(f, "utf8");
+      assert.ok(!t.includes("Zoë Selbst"), `Name noch in ${path.basename(f)}`);
+      if (path.basename(f) !== "spiele.json") assert.ok(!t.includes(id), `Nummer noch in ${path.basename(f)}`);
+    }
+    assert.equal((await u.req("/api/lernen/ich", { token: tim })).status, 200);
+  } finally { await u.ende(); }
+});
+
+test("Konto selbst löschen: der letzte Admin und der letzte Super-Admin bleiben, Fehlversuche sind begrenzt", async () => {
+  const u = await umgebung();
+  try {
+    const momo = await u.anmelden("Momo", "geheim-123");
+    assert.equal((await u.post("/api/lernen/ich", { passwort: "geheim-123" }, momo, "DELETE")).status, 409);
+    await u.post("/api/lernen/konten", { name: "Zweite", passwort: "lernen-123", rolle: "admin" }, momo);
+    assert.equal((await u.post("/api/lernen/ich", { passwort: "geheim-123" }, momo, "DELETE")).status, 409, "einziger Super-Admin");
+    const zweite = await u.anmelden("Zweite", "lernen-123");
+    for (let i = 0; i < 10; i++) assert.equal((await u.post("/api/lernen/ich", { passwort: "falsch-123" }, zweite, "DELETE")).status, 403);
+    assert.equal((await u.post("/api/lernen/ich", { passwort: "lernen-123" }, zweite, "DELETE")).status, 429);
+  } finally { await u.ende(); }
+});

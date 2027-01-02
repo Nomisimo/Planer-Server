@@ -706,6 +706,27 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
     fertig: (l) => { if (l.length > 1 && l[0].punkte > 0) zaehle(l.map((x) => x.id), l.filter((x) => x.punkte === l[0].punkte).map((x) => x.id)); },
   });
 
+  // ---- Auskunft: alles zu einer Person. Von anderen nur der Name, ihre Ergebnisse gehören nicht dazu. ----
+  const auskunft = (k) => {
+    const meins = (x) => (x && typeof x === "object" && Object.hasOwn(x, k) ? x[k] : undefined);
+    const ohneLeere = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+    return {
+      freunde: netz.paare.filter((p) => p.a === k || p.b === k).map((p) => ({ name: name(p.a === k ? p.b : p.a), seit: p.am })),
+      anfragen: netz.anfragen.filter((x) => x.von === k || x.an === k).map((x) => ({ richtung: x.von === k ? "gesendet" : "bekommen", name: name(x.von === k ? x.an : x.von) })),
+      einstellungen: einstellungen(k),
+      bilanz: meins(netz.bilanz) || null,
+      spiele: Object.values(spiele).filter((s) => s.spieler.includes(k)).map((s) => ohneLeere({
+        art: s.art, stand: s.stand, erstellt: s.erstellt, ende: s.ende,
+        mit: s.spieler.filter((x) => x !== k).map(name),
+        gestartet: meins(s.gestartet), ergebnis: meins(s.ergebnisse), antworten: s.runden ? s.runden.map((r) => meins(r.antworten) || []) : undefined, brett: s.brett ? meins(s.brett.spieler) : undefined,
+      })),
+      turniere: Object.values(turniere).filter((t) => meins(t.eingeladen)).map((t) => ohneLeere({ art: t.art, stand: t.stand, erstellt: t.erstellt, ende: t.ende, zusage: meins(t.eingeladen) })),
+      challenges: Object.entries(tage).flatMap(([tag, x]) => [x, ...Object.values(obj(x.berufe))].map((t) => ohneLeere({ tag, ergebnis: meins(t.ergebnisse), wort: meins(t.wort) }))).filter((t) => t.ergebnis !== undefined || t.wort !== undefined),
+      gespielteFragen: Object.fromEntries(Object.entries(obj(gespielt[k])).map(([id, t]) => [id, new Date(t * 1000).toISOString()])),
+      tageszielGeschafft: meins(gelerntAm) || null,
+    };
+  };
+
   const kontoEntfernen = (k) => {
     delete gelerntAm[k];
     if (gespielt[k]) { delete gespielt[k]; merken(); }
@@ -802,5 +823,5 @@ export const erstelleFreunde = ({ dir, konten, lernstand, aufgaben, beruf = () =
   timer?.unref?.();
   const stop = () => { if (timer) clearInterval(timer); };
 
-  return { behandle, sindFreunde, profil, offen, zusatz, gelernt, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
+  return { behandle, sindFreunde, profil, offen, zusatz, gelernt, auskunft, kontoEntfernen, sichere, zusammenfuehren, aufraeumen, stop };
 };

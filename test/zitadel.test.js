@@ -93,6 +93,15 @@ test("Zitadel: zweites Konto ist kein Admin, gleicher Name bekommt Zusatz", asyn
     const ich = (await u.req("/api/lernen/ich", b.token)).body.konto;
     assert.equal(ich.name, "Lea 2");
     assert.equal(ich.rolle, "lernen");
+    // Ohne eigenes Passwort bestätigt der Name das Löschen. Wer sich danach wieder anmeldet, fängt neu an.
+    assert.deepEqual((await u.req("/api/lernen/ich", b.token)).body.selbst, { passwort: false });
+    const weg = (name) => fetch(`${u.basis}/api/lernen/ich`, { method: "DELETE", headers: { "Content-Type": "application/json", Authorization: `Bearer ${b.token}` }, body: JSON.stringify({ name }) });
+    assert.equal((await weg("lea")).status, 403);
+    assert.equal((await weg("lea 2")).status, 200);
+    assert.equal((await u.req("/api/lernen/ich", b.token)).status, 401);
+    delete konto.claims.nonce; // neue Anmeldung, neuer Einmal-Wert
+    const c = await u.anmelden();
+    assert.notEqual((await u.req("/api/lernen/ich", c.token)).body.konto.id, ich.id);
   } finally { await u.ende(); }
 });
 
